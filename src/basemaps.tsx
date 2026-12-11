@@ -152,7 +152,7 @@ export const BASEMAPS: Basemap[] = [
     url: "https://bhuvan-ras2.nrsc.gov.in/cgi-bin/LULC250K.exe",
     wmsLayers: "LULC250K_2425",
     minZoom: 0,
-    maxZoom: 18,
+    maxZoom: 11,
     attribution: "NRC, NRSC/ISRO - India",
     sourceUrl: "https://bhuvan-app1.nrsc.gov.in/thematic/thematic/index.php",
     addedBy: "Abhishek Raisinghani",

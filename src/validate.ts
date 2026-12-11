@@ -26,6 +26,33 @@ export function urlProblem(url: string, type: Basemap['type'] = 'xyz'): string {
   return missing.length ? `Missing ${missing.join(', ')}` : '';
 }
 
+/**
+ * A key that is the same for two entries pointing at the same tiles, so near-copies count as duplicates:
+ * http/https, letter case in the host, a trailing slash, {r}, and a subdomain written as {s} or as
+ * a single letter or digit (a.tile… vs {s}.tile… vs tile…) are ignored. For WMS the query string is
+ * ignored and the layer list is compared in any order.
+ */
+export function layerKey(b: Pick<Basemap, 'url' | 'type' | 'wmsLayers'>): string {
+  let u = (b.url || '').trim().replace(/^https?:\/\//i, '');
+  const slash = u.indexOf('/');
+  let host = (slash < 0 ? u : u.slice(0, slash)).toLowerCase();
+  let path = slash < 0 ? '' : u.slice(slash);
+  host = host.replace(/^(\{s\}|[a-z0-9])\./, '');
+  if (b.type === 'wms') {
+    path = path.split('?')[0];
+    const layers = (b.wmsLayers || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean).sort().join(',');
+    return `wms ${host}${path.replace(/\/+$/, '')} ${layers}`;
+  }
+  path = path.replace(/\{r\}/g, '').replace(/\/+$/, '');
+  return `xyz ${host}${path}`;
+}
+
+/** Returns the existing layer that shows the same tiles as `b`, if any. */
+export function findDuplicate<T extends Basemap>(b: Pick<Basemap, 'url' | 'type' | 'wmsLayers'>, list: T[]): T | undefined {
+  const key = layerKey(b);
+  return list.find((x) => layerKey(x) === key);
+}
+
 /** Checks the whole default list. Returns one message per problem; an empty array means all good. */
 export function validateBasemaps(list: Basemap[], defaultId: string): string[] {
   const errors: string[] = [];
@@ -59,7 +86,7 @@ export function validateBasemaps(list: Basemap[], defaultId: string): string[] {
       if (!/^https:\/\//i.test(b.url)) err('url must use https:// (http tiles are blocked on the https site).');
       if (SECRET_PARAMS.test(b.url)) err('url looks like it contains an API key or token. Never commit keys; add such layers in the app panel instead.');
       if (!isWms && /\{s\}/.test(b.url) && !b.subdomains) err('url uses {s} but subdomains is not set (e.g. "abc").');
-      const key = isWms ? `${b.url} ${b.wmsLayers || ''}` : b.url;
+      const key = layerKey(b);
       if (urls.has(key)) err(`${isWms ? 'url and wmsLayers are' : 'url is'} the same as "${urls.get(key)}".`);
       else urls.set(key, b.id);
     }

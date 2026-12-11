@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import L from 'leaflet';
 import { BASEMAPS, DEFAULT_BASEMAP_ID, CustomTag, type Basemap } from './basemaps';
-import { urlProblem } from './validate';
+import { findDuplicate, urlProblem } from './validate';
 import { formatDate, makeId, toCode, today } from './basemapCode';
 import { APP_NAME, PREVIEW, REPO_URL } from './config';
 import { FolderIcon, InfoIcon, Logo, PlusIcon } from './Logo';
@@ -200,6 +200,84 @@ function tileLoads(url: string, timeout = 10000): Promise<boolean> {
   });
 }
 
+/**
+ * Loads a tile's bytes and fingerprints them, so the probe can spot "no data" placeholder images
+ * (such as Esri's "Map data not yet available"), which servers send as normal, successful tiles.
+ * hash is undefined when the server doesn't allow reading the bytes (no CORS): then only "it loads" is known.
+ */
+type TileCheck = { ok: boolean; hash?: string; blob?: Blob };
+/** Servers that blocked reading their tiles (no CORS): fetched through the dev server, or loaded as plain images. */
+const noCorsHosts = new Set<string>();
+/** ...and those the dev server couldn't fetch either. */
+const noProxyHosts = new Set<string>();
+
+async function readTile(url: string, signal: AbortSignal): Promise<TileCheck> {
+  const res = await fetch(url, { mode: 'cors', signal });
+  if (!res.ok || !/^image\//i.test(res.headers.get('content-type') || 'image/')) return { ok: false };
+  const blob = await res.blob();
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  // FNV-1a over the bytes plus the length: plenty to tell tiles apart.
+  let h = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i++) h = Math.imul(h ^ bytes[i], 0x01000193);
+  return { ok: true, hash: `${bytes.length}:${(h >>> 0).toString(16)}`, blob };
+}
+
+async function checkTile(url: string, timeout = 10000): Promise<TileCheck> {
+  const host = new URL(url, window.location.href).host;
+  const ctrl = new AbortController();
+  const t = window.setTimeout(() => ctrl.abort(), IS_DEV ? timeout + 5000 : timeout);
+  try {
+    if (!noCorsHosts.has(host)) {
+      try {
+        return await readTile(url, ctrl.signal);
+      } catch {
+        if (ctrl.signal.aborted) return { ok: false };
+        noCorsHosts.add(host); // blocked by CORS (or offline)
+      }
+    }
+    // While running `npm run dev`, the dev server can fetch it for us (see tileFetcher in vite.config.ts).
+    if (IS_DEV && !noProxyHosts.has(host)) {
+      try {
+        // A tile the server refuses or doesn't have comes back as an error status: that reads as "no tile".
+        return await readTile(`/__tile?url=${encodeURIComponent(url)}`, ctrl.signal);
+      } catch {
+        if (ctrl.signal.aborted) return { ok: false };
+        noProxyHosts.add(host);
+      }
+    }
+    return { ok: await tileLoads(url, timeout) };
+  } finally {
+    window.clearTimeout(t);
+  }
+}
+
+/**
+ * What a tile shows: 'empty' = fully transparent (a WMS server's way of saying "nothing to draw here"),
+ * 'flat' = one plain colour (open sea, empty land: these repeat across zooms legitimately), 'detail' = anything else.
+ */
+async function tileLook(blob: Blob): Promise<'empty' | 'flat' | 'detail' | 'unknown'> {
+  try {
+    const bmp = await createImageBitmap(blob);
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d', { willReadFrequently: true })!;
+    ctx.drawImage(bmp, 0, 0, 64, 64);
+    bmp.close();
+    const d = ctx.getImageData(0, 0, 64, 64).data;
+    let empty = true;
+    let flat = true;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] > 8) empty = false;
+      if (flat) for (let k = 0; k < 4; k++) if (Math.abs(d[i + k] - d[k]) > 6) flat = false;
+      if (!empty && !flat) break;
+    }
+    return empty ? 'empty' : flat ? 'flat' : 'detail';
+  } catch {
+    return 'unknown';
+  }
+}
+
 function makeTileLayer(b: Basemap, overzoom: boolean, pane?: string): L.TileLayer {
   if (b.type === 'wms') {
     const wopts: L.WMSOptions = {
@@ -258,7 +336,12 @@ async function searchPlaces(q: string): Promise<Place[]> {
   });
 }
 
-type Probe = { layerId: string; lat: number; lng: number; results: (boolean | null)[]; running: boolean };
+/**
+ * Per zoom: true = real tile, false = no tile, 'blank' = a "no data" placeholder picture,
+ * 'empty' = a fully transparent tile (nothing drawn), null = not tested.
+ */
+type ProbeResult = boolean | 'blank' | 'empty' | null;
+type Probe = { layerId: string; lat: number; lng: number; results: ProbeResult[]; running: boolean };
 
 /* ---------- app ---------- */
 
@@ -551,27 +634,46 @@ export default function App() {
     const token = ++probeToken.current;
     const b = selected;
     const { lat, lng } = center;
-    const results: (boolean | null)[] = Array(PROBE_MAX + 1).fill(null);
+    const results: ProbeResult[] = Array(PROBE_MAX + 1).fill(null);
     setProbe({ layerId: b.id, lat, lng, results: [...results], running: true });
     let fails = 0;
     let seenOk = false;
+    let prev: TileCheck | null = null;
     for (let z = b.minZoom; z <= PROBE_MAX; z++) {
       const t = tileAt(lat, lng, z);
-      const ok = await tileLoads(tileUrl(b, z, t.x, t.y));
+      const cur = await checkTile(tileUrl(b, z, t.x, t.y));
       if (token !== probeToken.current) return;
+      let ok: ProbeResult = cur.ok;
+      if (cur.ok && cur.blob) {
+        const look = await tileLook(cur.blob);
+        if (token !== probeToken.current) return;
+        if (look === 'empty') ok = 'empty';
+        // The exact same picture as the zoom below, and not a flat colour: a placeholder, at both zooms.
+        else if (look === 'detail' && cur.hash && prev?.hash === cur.hash) {
+          ok = 'blank';
+          if (results[z - 1] === true) results[z - 1] = 'blank';
+        }
+      }
       results[z] = ok;
+      prev = cur;
       setProbe({ layerId: b.id, lat, lng, results: [...results], running: true });
-      if (ok) {
+      if (ok === true) {
         seenOk = true;
         fails = 0;
+      } else if (ok === 'blank') {
+        if (++fails >= 2) break;
       } else if (seenOk && ++fails >= 2) break;
-      else if (!seenOk && z - b.minZoom >= 3) break;
+      // A WMS layer can be empty until you zoom in (it may be set to show only at larger scales), so keep going.
+      else if (!seenOk && b.type !== 'wms' && z - b.minZoom >= 3) break;
     }
     setProbe({ layerId: b.id, lat, lng, results: [...results], running: false });
   }
   const probeHere = probe && probe.layerId === selected.id ? probe : null;
 
-  const probeMax = probeHere ? probeHere.results.reduce<number>((m, r, z) => (r ? z : m), -1) : -1;
+  const probeMax = probeHere ? probeHere.results.reduce<number>((m, r, z) => (r === true ? z : m), -1) : -1;
+  const probeBlank = !!probeHere?.results.includes('blank');
+  const probeMin = probeHere ? probeHere.results.findIndex((r) => r === true) : -1;
+  const probeEmpty = !!probeHere?.results.includes('empty');
 
   /* Keyboard shortcuts */
   useEffect(() => {
@@ -658,6 +760,8 @@ export default function App() {
   const problem =
     urlProblem(form.url.trim(), form.type) ||
     (form.type === 'wms' && form.url.trim() && !form.wmsLayers.trim() ? 'Enter a WMS layer name, or use Load layers' : '');
+  // The same tiles already in the list (built-in or added here)? Checked as you type.
+  const dupe = form.url.trim() && !problem ? findDuplicate({ url: form.url, type: form.type, wmsLayers: form.wmsLayers }, all) : undefined;
   const previewUrl = useMemo(() => {
     if (!form.url.trim() || problem) return '';
     const layer = formToLayer(form);
@@ -714,6 +818,7 @@ export default function App() {
   function addLayer(e: FormEvent) {
     e.preventDefault();
     if (problem) return setError(problem);
+    if (dupe) return setError(`This layer is already in the list as “${dupe.name}”.`);
     const fields = formToLayer(form);
     if (fields.minZoom > fields.maxZoom) return setError('Min zoom is above max zoom.');
     if (form.bounds.trim() && !fields.bounds) return setError('Coverage area must be four numbers: west, south, east, north (degrees).');
@@ -1043,8 +1148,24 @@ export default function App() {
             placeholder="Page the layer was taken from, e.g. https://bhuvan.nrsc.gov.in/"
           />
         </label>
+        {dupe && !error && (
+          <p className="msg warn">
+            Already in the list as <b>“{dupe.name}”</b>{dupe.custom ? ' (added in this browser)' : ''}.{' '}
+            <button
+              type="button"
+              className="link"
+              onClick={() => {
+                setSelectedId(dupe.id);
+                setAddModal(false);
+                closeGallery();
+              }}
+            >
+              Show it on the map
+            </button>
+          </p>
+        )}
         {error && <p className="msg warn">{error}</p>}
-        <button className="btn pri wide" type="submit">Add layer</button>
+        <button className="btn pri wide" type="submit" disabled={!!dupe}>Add layer</button>
       </form>
       <p className="sub fine">
         {form.type === 'wms'
@@ -1176,7 +1297,9 @@ export default function App() {
           {probeHere && !probeHere.running && (
             <p className="sub">
               {probeMax < 0
-                ? 'No tiles loaded here at any zoom.'
+                ? probeEmpty
+                  ? 'The server answers, but draws nothing here at any zoom tested: the layer has no data at this spot.'
+                  : 'No tiles loaded here at any zoom.'
                 : probeMax < selected.maxZoom
                   ? `Tiles stop at z${probeMax} here, below the listed max of ${selected.maxZoom}.`
                   : `Tiles load up to z${probeMax} here${probeMax > selected.maxZoom ? `, above the listed max of ${selected.maxZoom}` : ''}.`}{' '}
@@ -1185,7 +1308,25 @@ export default function App() {
               </button>
             </p>
           )}
-          <p className="sub fine">Some servers return a blank “no data” image instead of an error, which counts as loaded.</p>
+          {probeHere && !probeHere.running && probeEmpty && probeMax >= 0 && (
+            <p className="sub warn">
+              {probeHere.results.slice(0, probeMin).includes('empty')
+                ? `Nothing is drawn here below z${probeMin}: the layer only shows when zoomed in. `
+                : ''}
+              {probeHere.results.slice(probeMax + 1).includes('empty') ? `Above z${probeMax} the tiles come back empty.` : ''}
+            </p>
+          )}
+          {probeHere && !probeHere.running && probeBlank && (
+            <p className="sub warn">
+              Above z{probeMax} the server sends a “no data” picture instead of map tiles, so those zooms count as missing.
+            </p>
+          )}
+          <p className="sub fine">
+            Some servers send a “no data” picture or an empty, see-through tile instead of an error. The probe counts both as missing.{' '}
+            {IS_DEV
+              ? 'Tiles from servers that block reading them are fetched through the dev server.'
+              : 'It can’t check servers that block reading their tiles; run the app locally with npm run dev for those.'}
+          </p>
         </section>
 
         <section className="sec">
@@ -1285,7 +1426,7 @@ export default function App() {
         </div>
         <section className="sec">
           <div className="rhead">
-            <h2>Base layer · preview of {PREVIEW.label}</h2>
+            <h2>Base layer · Preview of {PREVIEW.label}</h2>
             <button className="link" onClick={openGallery}>
               See all
             </button>
@@ -1604,14 +1745,15 @@ function Preview({ layer, showWhere = false }: { layer: Basemap; showWhere?: boo
 }
 
 /** A strip of cells z0…z22: the listed range, the current zoom and, after a probe, which zooms really load here. */
-function ZoomBar({ min, max, zoom, probe }: { min: number; max: number; zoom: number; probe?: (boolean | null)[] }) {
+function ZoomBar({ min, max, zoom, probe }: { min: number; max: number; zoom: number; probe?: ProbeResult[] }) {
   return (
     <div className="zbar" aria-label={`Listed zoom range ${min} to ${max}, current zoom ${zoom}`}>
       {Array.from({ length: PROBE_MAX + 1 }, (_, z) => {
         const p = probe?.[z];
-        const cls = ['c', z >= min && z <= max ? 'in' : '', p === true ? 'ok' : p === false ? 'no' : '', z === zoom ? 'cur' : ''].join(' ');
+        const cls = ['c', z >= min && z <= max ? 'in' : '', p === true ? 'ok' : p === false || p === 'blank' || p === 'empty' ? 'no' : '', z === zoom ? 'cur' : ''].join(' ');
+        const note = p === true ? ' · loads here' : p === false ? ' · no tile here' : p === 'blank' ? ' · “no data” picture here' : p === 'empty' ? ' · empty tile, nothing drawn here' : '';
         return (
-          <span key={z} className={cls} title={`z${z}${p === true ? ' · loads here' : p === false ? ' · no tile here' : ''}`}>
+          <span key={z} className={cls} title={`z${z}${note}`}>
             {z % 5 === 0 || z === zoom ? z : ''}
           </span>
         );

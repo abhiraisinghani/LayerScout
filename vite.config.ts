@@ -60,9 +60,87 @@ function basemapWriter(): Plugin {
   };
 }
 
+/**
+ * Tile fetcher for the probe: GET /__tile?url=<tile address>.
+ *
+ * Some tile servers (Bhuvan, for one) don't send CORS headers, so the page can show their tiles but
+ * can't read them, and the probe can't tell a "no data" or empty tile from a real one. The dev server
+ * isn't bound by CORS, so it fetches the tile and hands it back. Only active with `npm run dev`.
+ *
+ * Kept narrow on purpose: only the local dev page may call it, only public http(s) addresses are
+ * fetched (never this computer or the local network), only images or WMS error replies come back,
+ * at most 5 MB, within 15 seconds.
+ */
+const PRIVATE_HOST =
+  /^(localhost|.*\.localhost|.*\.local|0\.0\.0\.0|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|\[?::1?\]?|\[?f[cd][0-9a-f:]*\]?|\[?fe80:[0-9a-f:]*\]?)$/i;
+const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+
+function publicUrl(raw: string): URL | null {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    if (PRIVATE_HOST.test(u.hostname)) return null;
+    return u;
+  } catch {
+    return null;
+  }
+}
+
+function tileFetcher(): Plugin {
+  return {
+    name: 'tile-fetcher',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use('/__tile', async (req, res) => {
+        const fail = (status: number, msg: string) => {
+          res.statusCode = status;
+          res.setHeader('Content-Type', 'text/plain');
+          res.end(msg);
+        };
+        if (req.method !== 'GET') return fail(405, 'Use GET.');
+        // Only the dev page itself: browsers mark requests from other sites as cross-site.
+        const site = req.headers['sec-fetch-site'];
+        const origin = req.headers.origin || '';
+        if ((site && site !== 'same-origin') || (origin && !LOCAL_ORIGIN.test(origin))) return fail(403, 'Only the local dev page may use this.');
+
+        let target = publicUrl(new URL(req.url || '', 'http://localhost').searchParams.get('url') || '');
+        if (!target) return fail(400, 'Give a public http(s) tile address.');
+
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 15000);
+        try {
+          let upstream: Response | null = null;
+          // Follow up to 3 redirects by hand, checking each hop is still a public address.
+          for (let hop = 0; hop <= 3; hop++) {
+            upstream = await fetch(target, { redirect: 'manual', signal: ctrl.signal, headers: { 'User-Agent': 'LayerScout dev probe' } });
+            const next = upstream.status >= 300 && upstream.status < 400 ? upstream.headers.get('location') : null;
+            if (!next) break;
+            target = publicUrl(new URL(next, target).href);
+            if (!target) return fail(400, 'Redirected to an address that is not public.');
+            upstream = null;
+          }
+          if (!upstream) return fail(502, 'Too many redirects.');
+          const type = upstream.headers.get('content-type') || '';
+          if (!/^image\/|xml/i.test(type)) return fail(502, `Unexpected reply type: ${type || 'none'}`);
+          const body = Buffer.from(await upstream.arrayBuffer());
+          if (body.length > 5 * 1024 * 1024) return fail(502, 'Tile too large.');
+          res.statusCode = upstream.status;
+          res.setHeader('Content-Type', type);
+          res.setHeader('Cache-Control', 'private, max-age=300');
+          res.end(body);
+        } catch (e) {
+          fail(504, ctrl.signal.aborted ? 'The tile server did not answer in time.' : (e as Error).message);
+        } finally {
+          clearTimeout(timer);
+        }
+      });
+    },
+  };
+}
+
 // base: './' makes the built site work from any sub-path,
 // e.g. https://<user>.github.io/layerscout/
 export default defineConfig({
-  plugins: [react(), basemapWriter()],
+  plugins: [react(), basemapWriter(), tileFetcher()],
   base: './',
 });
