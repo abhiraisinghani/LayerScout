@@ -46,7 +46,7 @@ This tool puts these checks on one page, so you can switch layers and compare th
 - **Right panel:** the base layers as picture cards. Each card shows a small map of India drawn with that layer's own tiles (four tiles at zoom 4), so you can compare styles at a glance. A regional layer that doesn't cover India, for example a city or a single state, is previewed around the centre of its own area instead, at a zoom that fits it, and marked **Layer area**. Each card also gives its zoom range, a **Source ↗** link to the layer's website, and who added it and when. To preview another region, change `PREVIEW` in `src/config.ts`.
 - **Zoom to extent:** the button under **+** and **−** on the map (or the E key) fits the map to the selected layer's coverage area, or shows the whole world for a worldwide layer. Picking a regional layer also zooms to its area by itself; picking a worldwide layer keeps the current view. A shared link always opens at the view it was copied from.
 - **Status bar:** live details on one line. Hover over or focus **Shortcuts** to see the keyboard shortcuts.
-- **On phones** the map fills the screen. A **Tools** tab on the left edge slides in the tools, and a **Layers** tab with the logo on the right edge slides in the base layer cards. Close a drawer by swiping it back towards its edge, tapping outside it, tapping the arrow, or pressing Esc. Picking a base layer closes the drawer by itself.
+- **On phones and tablets** (iPad included: any screen up to 1024 px wide, and touch screens up to 1366 px) the map fills the screen. A **Tools** tab on the left edge slides in the tools, and a **Layers** tab with the logo on the right edge slides in the base layer cards. Close a drawer by swiping it back towards its edge, tapping outside it, tapping the arrow, or pressing Esc. Picking a base layer closes the drawer by itself.
 
 The logo is in `src/Logo.tsx`, with the same drawing in `public/favicon.svg` for the browser tab. Replace both to use your own. The app's name is set once, as `APP_NAME` in `src/config.ts`. Also change the `<title>` in `index.html` and this README's heading if you rename it.
 
@@ -93,7 +93,7 @@ The logo is in `src/Logo.tsx`, with the same drawing in `public/favicon.svg` for
   | `/` | Jump to the search box |
   | `+` / `−` | Zoom in/out |
 
-- Light and dark themes follow your system setting. On phones the map sits on top and the panel below.
+- Light and dark themes follow your system setting. On phones and tablets the map fills the screen, with the tools and base layers in slide-in drawers.
 
 ## How to use
 

@@ -291,11 +291,13 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
   .app { grid-template-columns: 300px minmax(0, 1fr) 240px; }
   .brand span { display: none; }
 }
-/* drawers and edge tabs exist only on phones */
+/* drawers and edge tabs exist only in the phone/tablet layout */
 .drawerhead, .edge, .backdrop, .bs { display: none; }
 
-/* phones: full-screen map; tools slide in from the left, base layers from the right */
-@media (max-width: 760px) {
+/* phones and tablets (iPad included): full-screen map; tools slide in from the left, base layers from the right.
+   Any screen up to 1024px wide, plus touch screens up to 1366px (iPad Pro in landscape).
+   Keep in step with TOUCH_LAYOUT in App.tsx. */
+@media (max-width: 1024px), (hover: none) and (pointer: coarse) and (max-width: 1366px) {
   .app, .app.focus {
     height: 100dvh; overflow: hidden;
     grid-template-columns: minmax(0, 1fr);

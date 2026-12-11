@@ -18,6 +18,8 @@ const KEYS = {
   about: 'zoomchecker.aboutSeen.v1',
 };
 const MAP_MAX_ZOOM = 22;
+/** When the phone/tablet layout (drawers) is used. Keep in step with the matching @media rule in styles.css. */
+const TOUCH_LAYOUT = '(max-width: 1024px), (hover: none) and (pointer: coarse) and (max-width: 1366px)';
 const PROBE_MAX = 22;
 const DEFAULT_VIEW = { z: 5, lat: 20.5937, lng: 78.9629 };
 const EMPTY_FORM = {
@@ -469,7 +471,7 @@ export default function App() {
 
   /* Phones: side panels become drawers that slide in from the left (tools) and right (base layers) */
   const [drawer, setDrawer] = useState<'' | 'left' | 'right'>('');
-  const isPhone = () => window.matchMedia('(max-width: 760px)').matches;
+  const isPhone = () => window.matchMedia(TOUCH_LAYOUT).matches;
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
   const onDrawerTouchStart = (e: React.TouchEvent) => {
     swipeStart.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
