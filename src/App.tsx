@@ -1,0 +1,1621 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import L from 'leaflet';
+import { BASEMAPS, DEFAULT_BASEMAP_ID, CustomTag, type Basemap } from './basemaps';
+import { urlProblem } from './validate';
+import { formatDate, makeId, toCode, today } from './basemapCode';
+import { APP_NAME, PREVIEW, REPO_URL } from './config';
+import { FolderIcon, InfoIcon, Logo, PlusIcon } from './Logo';
+import { WMS_CRS, WMS_FORMATS, WMS_VERSIONS, capabilitiesUrl, previewFrame, tileUrl } from './tiles';
+
+const IS_DEV = import.meta.env.DEV;
+
+const KEYS = {
+  custom: 'zoomchecker.custom.v1',
+  selected: 'zoomchecker.selected.v1',
+  addedBy: 'zoomchecker.addedBy.v1',
+  panel: 'zoomchecker.panel.v1',
+  about: 'zoomchecker.aboutSeen.v1',
+};
+const MAP_MAX_ZOOM = 22;
+const PROBE_MAX = 22;
+const DEFAULT_VIEW = { z: 5, lat: 20.5937, lng: 78.9629 };
+const EMPTY_FORM = {
+  type: 'xyz' as 'xyz' | 'wms',
+  name: '',
+  url: '',
+  minZoom: '0',
+  maxZoom: '19',
+  subdomains: '',
+  attribution: '',
+  sourceUrl: '',
+  bounds: '',
+  tms: false,
+  wmsLayers: '',
+  wmsFormat: 'image/png',
+  wmsVersion: '1.1.1',
+  wmsCrs: 'EPSG:3857',
+  wmsStyles: '',
+  wmsTransparent: true,
+};
+type FormState = typeof EMPTY_FORM;
+
+/** Ready-made WMS examples for the add-layer form. Layer names come from Bhuvan's own documentation and may change. */
+const WMS_EXAMPLES: { label: string; fill: Partial<FormState> }[] = [
+  {
+    label: 'Bhuvan vector base (india3)',
+    fill: {
+      name: 'Bhuvan vector base',
+      url: 'https://bhuvan-vec1.nrsc.gov.in/bhuvan/gwc/service/wms',
+      wmsLayers: 'india3',
+      attribution: '&copy; NRSC/ISRO Bhuvan',
+      sourceUrl: 'https://bhuvan.nrsc.gov.in/',
+      maxZoom: '18',
+    },
+  },
+  {
+    label: 'Bhuvan thematic services (LULC and more)',
+    fill: {
+      name: 'Bhuvan thematic',
+      url: 'https://bhuvan-vec2.nrsc.gov.in/bhuvan/wms',
+      wmsLayers: '',
+      attribution: 'Source: Bhoosampada, NRSC (ISRO)',
+      sourceUrl: 'https://bhuvan-app1.nrsc.gov.in/2dresources/bhuvanstore2.php',
+      maxZoom: '18',
+    },
+  },
+];
+
+/** "68, 6, 98, 37" -> [68, 6, 98, 37], or undefined if empty or invalid. */
+function parseBounds(text: string): Basemap['bounds'] {
+  const n = text.split(/[\s,;]+/).filter(Boolean).map(Number);
+  if (n.length !== 4 || !n.every(Number.isFinite)) return undefined;
+  const [w, so, e, no] = n;
+  if (w < -180 || e > 180 || so < -90 || no > 90 || w >= e || so >= no) return undefined;
+  return [w, so, e, no];
+}
+const fmtBounds = (b: number[]) => b.map((v) => +v.toFixed(4)).join(', ');
+
+/** Turns the add-layer form into a layer (without id and custom flag). */
+function formToLayer(f: FormState): Omit<Basemap, 'id'> {
+  const url = f.url.trim();
+  const minZoom = Math.max(0, Math.min(24, parseInt(f.minZoom) || 0));
+  const maxZoom = Math.max(0, Math.min(24, parseInt(f.maxZoom) || 19));
+  const base = {
+    name: f.name.trim() || 'Custom layer',
+    url,
+    minZoom,
+    maxZoom,
+    attribution: f.attribution.trim(),
+    sourceUrl: f.sourceUrl.trim() || undefined,
+    bounds: parseBounds(f.bounds),
+  };
+  if (f.type === 'wms')
+    return {
+      ...base,
+      type: 'wms',
+      wmsLayers: f.wmsLayers.replace(/\s+/g, ''),
+      wmsFormat: f.wmsFormat,
+      wmsVersion: f.wmsVersion,
+      wmsCrs: f.wmsCrs,
+      wmsStyles: f.wmsStyles.trim() || undefined,
+      wmsTransparent: f.wmsTransparent,
+    };
+  const subdomains = f.subdomains.trim() || (/\{s\}/.test(url) ? 'abc' : '');
+  return { ...base, subdomains: subdomains || undefined, tms: f.tms };
+}
+
+/** Reads layer names and titles from a WMS GetCapabilities document. */
+type CapLayer = { name: string; title: string; bounds?: [number, number, number, number] };
+function parseCapabilities(xml: string): CapLayer[] {
+  const doc = new DOMParser().parseFromString(xml, 'text/xml');
+  if (doc.getElementsByTagName('parsererror').length) throw new Error('The server did not return a capabilities document.');
+  const out: CapLayer[] = [];
+  const num = (v: string | null | undefined) => (v == null || v === '' ? NaN : Number(v));
+  const boundsOf = (layer: Element): CapLayer['bounds'] => {
+    const kids = Array.from(layer.children);
+    const ex = kids.find((k) => k.localName === 'EX_GeographicBoundingBox'); // WMS 1.3.0
+    if (ex) {
+      const g = (n: string) => num(Array.from(ex.children).find((k) => k.localName === n)?.textContent);
+      const v = [g('westBoundLongitude'), g('southBoundLatitude'), g('eastBoundLongitude'), g('northBoundLatitude')];
+      if (v.every(Number.isFinite)) return v as [number, number, number, number];
+    }
+    const ll = kids.find((k) => k.localName === 'LatLonBoundingBox'); // WMS 1.1.1
+    if (ll) {
+      const v = ['minx', 'miny', 'maxx', 'maxy'].map((a) => num(ll.getAttribute(a)));
+      if (v.every(Number.isFinite)) return v as [number, number, number, number];
+    }
+    return undefined;
+  };
+  for (const layer of Array.from(doc.getElementsByTagNameNS('*', 'Layer'))) {
+    const kids = Array.from(layer.children);
+    const name = kids.find((k) => k.localName === 'Name')?.textContent?.trim();
+    const title = kids.find((k) => k.localName === 'Title')?.textContent?.trim() || '';
+    let bounds = boundsOf(layer);
+    for (let p = layer.parentElement; !bounds && p && p.localName === 'Layer'; p = p.parentElement) bounds = boundsOf(p);
+    if (name) out.push({ name, title, bounds });
+  }
+  return out;
+}
+
+/* ---------- small helpers ---------- */
+
+function load<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+function store(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* storage unavailable: ignore */
+  }
+}
+
+/** Reads "#map=z/lat/lng&layer=id&compare=id" from the address bar. */
+function parseHash() {
+  const out: { z?: number; lat?: number; lng?: number; layer?: string; compare?: string; overlay?: string } = {};
+  const h = new URLSearchParams(window.location.hash.slice(1));
+  const m = (h.get('map') || '').split('/').map(Number);
+  if (m.length === 3 && m.every(Number.isFinite)) {
+    out.z = Math.round(m[0]);
+    out.lat = m[1];
+    out.lng = m[2];
+  }
+  out.layer = h.get('layer') || undefined;
+  out.compare = h.get('compare') || undefined;
+  out.overlay = h.get('overlay') || undefined;
+  return out;
+}
+
+/** Slippy-map tile index of a lat/lng at a zoom level. */
+function tileAt(lat: number, lng: number, z: number) {
+  const n = 2 ** z;
+  const r = (lat * Math.PI) / 180;
+  const x = Math.floor(((lng + 180) / 360) * n);
+  const y = Math.floor(((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * n);
+  return { x: ((x % n) + n) % n, y: Math.min(n - 1, Math.max(0, y)) };
+}
+
+/** Resolves true if the image loads, false on error or after a timeout. */
+function tileLoads(url: string, timeout = 10000): Promise<boolean> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    const t = window.setTimeout(() => {
+      img.src = '';
+      resolve(false);
+    }, timeout);
+    img.onload = () => {
+      window.clearTimeout(t);
+      resolve(true);
+    };
+    img.onerror = () => {
+      window.clearTimeout(t);
+      resolve(false);
+    };
+    img.src = url;
+  });
+}
+
+function makeTileLayer(b: Basemap, overzoom: boolean, pane?: string): L.TileLayer {
+  if (b.type === 'wms') {
+    const wopts: L.WMSOptions = {
+      layers: b.wmsLayers || '',
+      styles: b.wmsStyles || '',
+      format: b.wmsFormat || 'image/png',
+      transparent: b.wmsTransparent !== false,
+      version: b.wmsVersion || '1.1.1',
+      crs: b.wmsCrs === 'EPSG:4326' ? L.CRS.EPSG4326 : L.CRS.EPSG3857,
+      attribution: b.attribution,
+      minZoom: b.minZoom,
+      maxZoom: overzoom ? MAP_MAX_ZOOM : b.maxZoom,
+      maxNativeZoom: b.maxZoom,
+    };
+    if (pane) wopts.pane = pane;
+    return L.tileLayer.wms(b.url, wopts);
+  }
+  const opts: L.TileLayerOptions = {
+    attribution: b.attribution,
+    minZoom: b.minZoom,
+    maxZoom: overzoom ? MAP_MAX_ZOOM : b.maxZoom,
+    maxNativeZoom: b.maxZoom,
+    tms: !!b.tms,
+  };
+  if (b.subdomains) opts.subdomains = b.subdomains;
+  if (pane) opts.pane = pane;
+  return L.tileLayer(b.url, opts);
+}
+
+type Place = { name: string; type: string; lat: number; lng: number; bbox?: [number, number, number, number] };
+
+/**
+ * Place search with OpenStreetMap's Nominatim service.
+ * Usage policy (https://operations.osmfoundation.org/policies/nominatim/):
+ * at most 1 request per second, no search-as-you-type, show attribution.
+ */
+const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
+let lastSearch = 0;
+async function searchPlaces(q: string): Promise<Place[]> {
+  const wait = lastSearch + 1100 - Date.now();
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  lastSearch = Date.now();
+  const url = `${NOMINATIM}?${new URLSearchParams({ q, format: 'jsonv2', limit: '6', 'accept-language': navigator.language || 'en' })}`;
+  const res = await fetch(url, { headers: { Accept: 'application/json' } });
+  if (!res.ok) throw new Error(`Search failed (HTTP ${res.status})`);
+  const data = (await res.json()) as { display_name: string; type: string; category?: string; lat: string; lon: string; boundingbox?: string[] }[];
+  return data.map((d) => {
+    const bb = d.boundingbox?.map(Number);
+    return {
+      name: String(d.display_name),
+      type: String(d.type || d.category || '').replace(/_/g, ' '),
+      lat: Number(d.lat),
+      lng: Number(d.lon),
+      bbox: bb && bb.length === 4 && bb.every(Number.isFinite) ? [bb[0], bb[1], bb[2], bb[3]] : undefined,
+    };
+  });
+}
+
+type Probe = { layerId: string; lat: number; lng: number; results: (boolean | null)[]; running: boolean };
+
+/* ---------- app ---------- */
+
+export default function App() {
+  const initial = useMemo(parseHash, []);
+  const mapEl = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const gridRef = useRef<L.LayerGroup | null>(null);
+
+  const [custom, setCustom] = useState<Basemap[]>(() => load<Basemap[]>(KEYS.custom, []));
+  const all = useMemo(() => [...BASEMAPS, ...custom], [custom]);
+  const byId = (id: string) => all.find((b) => b.id === id);
+
+  const [selectedId, setSelectedId] = useState<string>(() => initial.layer || load(KEYS.selected, DEFAULT_BASEMAP_ID));
+  const selected = byId(selectedId) ?? byId(DEFAULT_BASEMAP_ID)!;
+  const [compareId, setCompareId] = useState<string>(initial.compare || '');
+  const compare = compareId && compareId !== selected.id ? byId(compareId) : undefined;
+  const [overlayId, setOverlayId] = useState<string>(initial.overlay || '');
+  const overlay = overlayId && overlayId !== selected.id ? byId(overlayId) : undefined;
+  const [opacity, setOpacity] = useState(0.7);
+  const overlayLayerRef = useRef<L.TileLayer | null>(null);
+
+  const [zoom, setZoom] = useState(initial.z ?? DEFAULT_VIEW.z);
+  const [center, setCenter] = useState<L.LatLng>(L.latLng(initial.lat ?? DEFAULT_VIEW.lat, initial.lng ?? DEFAULT_VIEW.lng));
+  const [tiles, setTiles] = useState({ ok: 0, bad: 0 });
+  const [loading, setLoading] = useState(false);
+  const [overzoom, setOverzoom] = useState(true);
+  const [showGrid, setShowGrid] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(() => load(KEYS.panel, true));
+  const panelOpenRef = useRef(panelOpen);
+  panelOpenRef.current = panelOpen;
+  const [divider, setDivider] = useState(0.5);
+  const dividerRef = useRef(0.5);
+  const [probe, setProbe] = useState<Probe | null>(null);
+  const [toast, setToast] = useState('');
+  const [dialog, setDialog] = useState<string | null>(null);
+  /* Add-layer dialog, opened from the All layers page */
+  const [addModal, setAddModal] = useState(false);
+  const [alertMsg, setAlertMsg] = useState('');
+  /* All layers page (#layers): a searchable grid of every layer */
+  const [gallery, setGallery] = useState(() => window.location.hash === '#layers');
+  const [gq, setGq] = useState('');
+  const [gKind, setGKind] = useState<'all' | 'xyz' | 'wms' | 'shared' | 'local'>('all');
+  const mapHashRef = useRef('');
+  const openGallery = () => {
+    if (window.location.hash !== '#layers') history.pushState(null, '', '#layers');
+    setGallery(true);
+  };
+  const closeGallery = () => {
+    setGallery(false);
+    if (window.location.hash === '#layers') history.replaceState(null, '', mapHashRef.current || '#');
+  };
+  useEffect(() => {
+    const sync = () => setGallery(window.location.hash === '#layers');
+    window.addEventListener('popstate', sync);
+    window.addEventListener('hashchange', sync);
+    return () => {
+      window.removeEventListener('popstate', sync);
+      window.removeEventListener('hashchange', sync);
+    };
+  }, []);
+  const host = (u?: string) => {
+    try {
+      return u ? new URL(u).hostname.replace(/^www\./, '') : '';
+    } catch {
+      return '';
+    }
+  };
+  const galleryList = all.filter((b) => {
+    if (gKind === 'xyz' && b.type === 'wms') return false;
+    if (gKind === 'wms' && b.type !== 'wms') return false;
+    if (gKind === 'shared' && b.custom) return false;
+    if (gKind === 'local' && !b.custom) return false;
+    const q = gq.trim().toLowerCase();
+    if (!q) return true;
+    const text = [b.name, b.id, b.type === 'wms' ? 'wms' : 'xyz tiles', host(b.url), b.sourceUrl, b.attribution.replace(/<[^>]+>/g, ' '), b.addedBy, b.wmsLayers, b.custom ? 'local' : 'shared built-in']
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return q.split(/\s+/).every((w) => text.includes(w));
+  });
+
+  /* Phones: side panels become drawers that slide in from the left (tools) and right (base layers) */
+  const [drawer, setDrawer] = useState<'' | 'left' | 'right'>('');
+  const isPhone = () => window.matchMedia('(max-width: 760px)').matches;
+  const swipeStart = useRef<{ x: number; y: number } | null>(null);
+  const onDrawerTouchStart = (e: React.TouchEvent) => {
+    swipeStart.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  };
+  const onDrawerTouchEnd = (side: 'left' | 'right') => (e: React.TouchEvent) => {
+    const s0 = swipeStart.current;
+    swipeStart.current = null;
+    if (!s0) return;
+    const dx = e.changedTouches[0].clientX - s0.x;
+    const dy = e.changedTouches[0].clientY - s0.y;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5 && (side === 'left' ? dx < 0 : dx > 0)) setDrawer('');
+  };
+  useEffect(() => {
+    const t = window.setTimeout(() => mapRef.current?.invalidateSize(), 300);
+    return () => window.clearTimeout(t);
+  }, [drawer]);
+  const [aboutOpen, setAboutOpen] = useState(() => !load(KEYS.about, false));
+  const closeAbout = () => {
+    setAboutOpen(false);
+    store(KEYS.about, true);
+  };
+  const [goto, setGoto] = useState('');
+
+  const notify = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast((t) => (t === msg ? '' : t)), 2200);
+  };
+  const copy = async (text: string, msg: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      notify(msg);
+    } catch {
+      setDialog(text);
+    }
+  };
+
+  /* Map setup (once) */
+  useEffect(() => {
+    if (!mapEl.current) return;
+    const map = L.map(mapEl.current, {
+      zoomSnap: 1,
+      minZoom: 0,
+      maxZoom: MAP_MAX_ZOOM,
+      worldCopyJump: true,
+    }).setView([initial.lat ?? DEFAULT_VIEW.lat, initial.lng ?? DEFAULT_VIEW.lng], initial.z ?? DEFAULT_VIEW.z);
+    L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map);
+    map.createPane('compare').style.zIndex = '250';
+    map.createPane('overlay').style.zIndex = '350';
+    const sync = () => {
+      setZoom(map.getZoom());
+      setCenter(map.getCenter());
+    };
+    map.on('zoomend moveend', sync);
+    map.on('move zoom viewreset resize', () => clipRef.current());
+    mapRef.current = map;
+    gridRef.current = L.layerGroup();
+    sync();
+    return () => {
+      map.remove();
+      mapRef.current = null;
+    };
+  }, [initial]);
+
+  /* Base layer */
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const layer = makeTileLayer(selected, overzoom);
+    let ok = 0;
+    let bad = 0;
+    layer.on('loading', () => {
+      ok = 0;
+      bad = 0;
+      setTiles({ ok, bad });
+      setLoading(true);
+    });
+    layer.on('load', () => setLoading(false));
+    layer.on('tileload', () => setTiles({ ok: ++ok, bad }));
+    layer.on('tileerror', () => setTiles({ ok, bad: ++bad }));
+    layer.addTo(map);
+    store(KEYS.selected, selected.id);
+    return () => {
+      if (map.hasLayer(layer)) map.removeLayer(layer);
+    };
+  }, [selected, overzoom]);
+
+  /* Compare layer, shown right of the divider */
+  const clipRef = useRef<() => void>(() => {});
+  clipRef.current = () => {
+    const map = mapRef.current;
+    const pane = map?.getPane('compare');
+    if (!map || !pane) return;
+    if (!compare) {
+      pane.style.clip = '';
+      return;
+    }
+    const size = map.getSize();
+    const nw = map.containerPointToLayerPoint([0, 0]);
+    const se = map.containerPointToLayerPoint(size);
+    const x = nw.x + size.x * dividerRef.current;
+    pane.style.clip = `rect(${nw.y}px, ${se.x}px, ${se.y}px, ${x}px)`;
+  };
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !compare) {
+      clipRef.current();
+      return;
+    }
+    const layer = makeTileLayer(compare, overzoom, 'compare').addTo(map);
+    clipRef.current();
+    return () => {
+      if (map.hasLayer(layer)) map.removeLayer(layer);
+    };
+  }, [compare, overzoom]);
+
+  /* Overlay layer on top of the base (and compare) layers, e.g. a see-through WMS layer */
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !overlay) return;
+    const layer = makeTileLayer(overlay, overzoom, 'overlay').setOpacity(opacityRef.current).addTo(map);
+    overlayLayerRef.current = layer;
+    return () => {
+      overlayLayerRef.current = null;
+      if (map.hasLayer(layer)) map.removeLayer(layer);
+    };
+  }, [overlay, overzoom]);
+  const opacityRef = useRef(opacity);
+  useEffect(() => {
+    opacityRef.current = opacity;
+    overlayLayerRef.current?.setOpacity(opacity);
+  }, [opacity]);
+
+  function startDrag(e: React.PointerEvent<HTMLDivElement>) {
+    const wrap = (e.currentTarget.parentElement as HTMLElement).getBoundingClientRect();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) => {
+      const f = Math.min(0.95, Math.max(0.05, (ev.clientX - wrap.left) / wrap.width));
+      dividerRef.current = f;
+      setDivider(f);
+      clipRef.current();
+    };
+    const el = e.currentTarget;
+    const up = () => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+  }
+
+  /* Keep the address bar in step, so the view can be shared */
+  useEffect(() => {
+    const p = new URLSearchParams();
+    p.set('map', `${zoom}/${center.lat.toFixed(5)}/${center.lng.toFixed(5)}`);
+    p.set('layer', selected.id);
+    if (compare) p.set('compare', compare.id);
+    if (overlay) p.set('overlay', overlay.id);
+    const hash = '#' + p.toString().replace(/%2F/g, '/');
+    mapHashRef.current = hash;
+    if (gallery) return;
+    if (window.location.hash !== hash) history.replaceState(null, '', hash);
+  }, [zoom, center, selected.id, compare, overlay, gallery]);
+
+  /* Panel open/closed: Leaflet must re-measure the map */
+  useEffect(() => {
+    store(KEYS.panel, panelOpen);
+    const t = window.setTimeout(() => mapRef.current?.invalidateSize(), 50);
+    return () => window.clearTimeout(t);
+  }, [panelOpen]);
+
+  /* Tile grid overlay */
+  useEffect(() => {
+    const map = mapRef.current;
+    const grid = gridRef.current;
+    if (!map || !grid) return;
+    grid.clearLayers();
+    if (!showGrid) {
+      map.removeLayer(grid);
+      return;
+    }
+    grid.addTo(map);
+    const z = map.getZoom();
+    const n = 2 ** z;
+    const b = map.getPixelBounds();
+    const t0 = b.min!.divideBy(256).floor();
+    const t1 = b.max!.divideBy(256).floor();
+    if ((t1.x - t0.x + 1) * (t1.y - t0.y + 1) > 400) return;
+    for (let tx = t0.x; tx <= t1.x; tx++) {
+      for (let ty = t0.y; ty <= t1.y; ty++) {
+        if (ty < 0 || ty >= n) continue;
+        const nw = map.unproject([tx * 256, ty * 256], z);
+        const se = map.unproject([(tx + 1) * 256, (ty + 1) * 256], z);
+        L.rectangle(L.latLngBounds(nw, se), { color: '#d6127e', weight: 1, fill: false, interactive: false }).addTo(grid);
+        const label = document.createElement('span');
+        label.className = 'grid-lbl';
+        label.textContent = `${z}/${((tx % n) + n) % n}/${ty}`;
+        L.marker(nw, { interactive: false, icon: L.divIcon({ className: '', html: label, iconAnchor: [-4, -4] }) }).addTo(grid);
+      }
+    }
+  }, [showGrid, zoom, center]);
+
+  /* Probe: request the centre tile at each zoom, upward, until two in a row fail */
+  const probeToken = useRef(0);
+  async function runProbe() {
+    const token = ++probeToken.current;
+    const b = selected;
+    const { lat, lng } = center;
+    const results: (boolean | null)[] = Array(PROBE_MAX + 1).fill(null);
+    setProbe({ layerId: b.id, lat, lng, results: [...results], running: true });
+    let fails = 0;
+    let seenOk = false;
+    for (let z = b.minZoom; z <= PROBE_MAX; z++) {
+      const t = tileAt(lat, lng, z);
+      const ok = await tileLoads(tileUrl(b, z, t.x, t.y));
+      if (token !== probeToken.current) return;
+      results[z] = ok;
+      setProbe({ layerId: b.id, lat, lng, results: [...results], running: true });
+      if (ok) {
+        seenOk = true;
+        fails = 0;
+      } else if (seenOk && ++fails >= 2) break;
+      else if (!seenOk && z - b.minZoom >= 3) break;
+    }
+    setProbe({ layerId: b.id, lat, lng, results: [...results], running: false });
+  }
+  const probeHere = probe && probe.layerId === selected.id ? probe : null;
+
+  const probeMax = probeHere ? probeHere.results.reduce<number>((m, r, z) => (r ? z : m), -1) : -1;
+
+  /* Keyboard shortcuts */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        // Esc closes the top-most thing, even while typing in a box.
+        if (addModal) {
+          setError('');
+          return setAddModal(false);
+        }
+        if (gallery) return closeGallery();
+        if (dialog !== null || alertMsg || aboutOpen) {
+          setDialog(null);
+          setAlertMsg('');
+          return closeAbout();
+        }
+        if (drawer) return setDrawer('');
+        return setPlaces(null);
+      }
+      const tag = (e.target as HTMLElement).tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (/^[1-9]$/.test(e.key)) {
+        const b = all[+e.key - 1];
+        if (b) setSelectedId(b.id);
+      } else if (e.key === 'g') setShowGrid((v) => !v);
+      else if (e.key === 'l') openGallery();
+      else if (e.key === 'p') setPanelOpen((v) => !v);
+      else if (e.key === 'c') setCompareId((id) => (id ? '' : (all.find((b) => b.id !== selected.id)?.id ?? '')));
+      else if (e.key === '/') {
+        e.preventDefault();
+        (document.querySelector('.goto input') as HTMLInputElement | null)?.focus();
+      } else if (e.key === 'Escape') {
+        setDialog(null);
+        setAlertMsg('');
+        setPlaces(null);
+        closeAbout();
+        setDrawer('');
+        closeGallery();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [all, selected.id, gallery, dialog, alertMsg, aboutOpen, drawer, addModal]);
+
+  /* Go to: coordinates ("lat, lng" or "lat, lng, zoom") or a place name */
+  const [places, setPlaces] = useState<Place[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  async function goTo(e: FormEvent) {
+    e.preventDefault();
+    const q = goto.trim();
+    if (!q) return;
+    const parts = q.split(/[\s,;]+/).filter(Boolean);
+    const n = parts.map(Number);
+    if (parts.length >= 2 && parts.length <= 3 && n.every(Number.isFinite)) {
+      if (Math.abs(n[0]) > 90 || Math.abs(n[1]) > 180) return notify('Latitude must be within ±90 and longitude within ±180');
+      setPlaces(null);
+      mapRef.current?.setView([n[0], n[1]], n[2] !== undefined ? Math.round(n[2]) : mapRef.current.getZoom());
+      return;
+    }
+    setSearching(true);
+    try {
+      const found = await searchPlaces(q);
+      setPlaces(found);
+      if (found.length === 1) flyToPlace(found[0]);
+    } catch (err) {
+      notify((err as Error).message || 'Search failed');
+    } finally {
+      setSearching(false);
+    }
+  }
+  function flyToPlace(p: Place) {
+    const map = mapRef.current;
+    if (!map) return;
+    setPlaces(null);
+    if (p.bbox) map.fitBounds(L.latLngBounds([p.bbox[0], p.bbox[2]], [p.bbox[1], p.bbox[3]]), { maxZoom: 18 });
+    else map.setView([p.lat, p.lng], Math.max(map.getZoom(), 14));
+  }
+
+  /* Custom layers */
+  const [addedBy, setAddedBy] = useState(() => load<string>(KEYS.addedBy, ''));
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [error, setError] = useState('');
+  const setF = (patch: Partial<FormState>) => setForm((f) => ({ ...f, ...patch }));
+  const problem =
+    urlProblem(form.url.trim(), form.type) ||
+    (form.type === 'wms' && form.url.trim() && !form.wmsLayers.trim() ? 'Enter a WMS layer name, or use Load layers' : '');
+  const previewUrl = useMemo(() => {
+    if (!form.url.trim() || problem) return '';
+    const layer = formToLayer(form);
+    const z = Math.max(layer.minZoom, Math.min(zoom, layer.maxZoom));
+    const t = tileAt(center.lat, center.lng, z);
+    return tileUrl({ ...layer, id: 'preview', subdomains: layer.subdomains || 'abc' }, z, t.x, t.y);
+  }, [form, problem, zoom, center]);
+
+  /* WMS: list the server's layers with GetCapabilities */
+  const [caps, setCaps] = useState<CapLayer[] | null>(null);
+  const [capsState, setCapsState] = useState<'' | 'loading' | string>('');
+  const [capsFilter, setCapsFilter] = useState('');
+  async function loadLayers() {
+    const url = form.url.trim();
+    if (!url || urlProblem(url, 'wms')) return setCapsState('Enter the WMS service address first.');
+    setCapsState('loading');
+    setCaps(null);
+    try {
+      const res = await fetch(capabilitiesUrl(url, form.wmsVersion));
+      if (!res.ok) throw new Error(`The server answered HTTP ${res.status}.`);
+      const list = parseCapabilities(await res.text());
+      setCaps(list);
+      setCapsState(list.length ? '' : 'The server lists no named layers.');
+    } catch (err) {
+      const msg = (err as Error).message;
+      setCapsState(
+        /fetch|network|load failed/i.test(msg)
+          ? "The server doesn't allow its layer list to be read from a web page (CORS). Type the layer name instead: you can find it in the provider's documentation or in QGIS."
+          : msg,
+      );
+    }
+  }
+  const selectedCaps = new Set(form.wmsLayers.split(',').map((x) => x.trim()).filter(Boolean));
+  function toggleCap(name: string) {
+    const next = new Set(selectedCaps);
+    if (next.has(name)) next.delete(name);
+    else next.add(name);
+    // Coverage area: the combined area of the ticked layers, from the server's own list.
+    const ticked = (caps || []).filter((c) => next.has(c.name));
+    const boxes = ticked.every((c) => c.bounds) ? ticked.map((c) => c.bounds!) : [];
+    const union = boxes.length
+      ? [Math.min(...boxes.map((b) => b[0])), Math.min(...boxes.map((b) => b[1])), Math.max(...boxes.map((b) => b[2])), Math.max(...boxes.map((b) => b[3]))]
+      : null;
+    const worldwide = union && union[2] - union[0] > 300 && union[3] - union[1] > 140;
+    setF({
+      wmsLayers: Array.from(next).join(','),
+      bounds: union && !worldwide ? fmtBounds(union) : '',
+      ...(form.name ? {} : { name: caps?.find((c) => c.name === name)?.title || name }),
+    });
+  }
+  const [previewState, setPreviewState] = useState<'loading' | 'ok' | 'bad'>('loading');
+  useEffect(() => setPreviewState('loading'), [previewUrl]);
+
+  function addLayer(e: FormEvent) {
+    e.preventDefault();
+    if (problem) return setError(problem);
+    const fields = formToLayer(form);
+    if (fields.minZoom > fields.maxZoom) return setError('Min zoom is above max zoom.');
+    if (form.bounds.trim() && !fields.bounds) return setError('Coverage area must be four numbers: west, south, east, north (degrees).');
+    if (fields.sourceUrl && !/^https?:\/\/[^\s/]+\.[^\s]+$/i.test(fields.sourceUrl)) return setError('Source website must be a full web address, starting with https://');
+    const layer: Basemap = {
+      ...fields,
+      id: 'c' + Date.now().toString(36),
+      addedBy: addedBy.trim().replace(/\s+/g, ' ').slice(0, 60) || undefined,
+      addedOn: today(),
+      custom: true,
+    };
+    const next = [...custom, layer];
+    setCustom(next);
+    store(KEYS.custom, next);
+    store(KEYS.addedBy, addedBy.trim());
+    setSelectedId(layer.id);
+    setError('');
+    setForm({ ...EMPTY_FORM, type: form.type });
+    setCaps(null);
+    setCapsState('');
+    setAddModal(false);
+    notify(`Added “${layer.name}”`);
+  }
+
+  /* Save to file (only with `npm run dev`): the dev server writes the layer into src/basemaps.tsx */
+  const [saving, setSaving] = useState('');
+  async function saveToFile(b: Basemap) {
+    setSaving(b.id);
+    try {
+      const res = await fetch('/__basemaps/add', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
+      const data = (await res.json()) as { id?: string; errors?: string[] };
+      if (!res.ok || !data.id) {
+        setAlertMsg(`Not saved. Fix these and try again:\n\n- ${(data.errors || ['Unknown error']).join('\n- ')}`);
+        return;
+      }
+      // It's in the file now: drop the browser copy and select the saved one.
+      const next = custom.filter((c) => c.id !== b.id);
+      store(KEYS.custom, next);
+      store(KEYS.selected, data.id);
+      setCustom(next);
+      if (selectedId === b.id) setSelectedId(data.id);
+      if (compareId === b.id) setCompareId('');
+      if (overlayId === b.id) setOverlayId(data.id);
+      notify(`Saved “${b.name}” to src/basemaps.tsx. Commit and push to publish it.`);
+    } catch {
+      setAlertMsg('Not saved: the dev server did not answer. Saving to file only works while `npm run dev` is running.');
+    } finally {
+      setSaving('');
+    }
+  }
+
+  /* Suggest on GitHub (live site): opens a ready-filled issue */
+  function suggestUrl(b: Basemap) {
+    const body = [
+      `Please add this layer to \`src/basemaps.tsx\`.`,
+      '',
+      '```ts',
+      toCode(b),
+      '```',
+      '',
+      `- Tested at zoom ${zoom} near ${center.lat.toFixed(4)}, ${center.lng.toFixed(4)}`,
+      `- Source / terms: ${b.sourceUrl || '(please add a link)'}`,
+    ].join('\n');
+    return `${REPO_URL.replace(/\/$/, '')}/issues/new?${new URLSearchParams({ title: `Add basemap: ${b.name}`, body, labels: 'basemap' })}`;
+  }
+
+  function removeLayer(b: Basemap) {
+    const next = custom.filter((c) => c.id !== b.id);
+    setCustom(next);
+    store(KEYS.custom, next);
+    if (selectedId === b.id) setSelectedId(DEFAULT_BASEMAP_ID);
+    if (compareId === b.id) setCompareId('');
+    if (overlayId === b.id) setOverlayId('');
+    notify(`Removed “${b.name}”`);
+  }
+
+  /* Save / Suggest / Code / Remove buttons for a layer added in this browser (side panel and All layers page) */
+  const layerActions = (b: Basemap) => (
+    <>
+      {IS_DEV && (
+        <button className="mini pri" title="Write this layer into src/basemaps.tsx" onClick={() => saveToFile(b)} disabled={saving === b.id}>
+          {saving === b.id ? 'Saving…' : 'Save to file'}
+        </button>
+      )}
+      {!IS_DEV && REPO_URL && (
+        <a className="mini" href={suggestUrl(b)} target="_blank" rel="noreferrer" title="Propose this layer on GitHub">
+          Suggest
+        </a>
+      )}
+      <button className="mini" title="Copy as code for src/basemaps.tsx" onClick={() => copy(toCode(b, makeId(b.name, all.map((x) => x.id))), 'Copied as code')}>
+        Code
+      </button>
+      <button className="x" aria-label={`Remove ${b.name}`} title="Remove" onClick={() => removeLayer(b)}>
+        ×
+      </button>
+    </>
+  );
+
+  /* Derived readouts */
+  const t = tileAt(center.lat, center.lng, zoom);
+  const metresPerPixel = (156543.03392 * Math.cos((center.lat * Math.PI) / 180)) / 2 ** zoom;
+  let message = '';
+  if (zoom > selected.maxZoom)
+    message = overzoom
+      ? `Above native max (${selected.maxZoom}): tiles from z${selected.maxZoom} are being enlarged.`
+      : `Above this layer's max zoom (${selected.maxZoom}): no tiles.`;
+  else if (zoom < selected.minZoom) message = `Below this layer's min zoom (${selected.minZoom}).`;
+  else if (tiles.bad > 0 && tiles.ok === 0) message = 'All tiles failed at this zoom: the server may not serve this level here.';
+
+  /* The add-layer form, shown in the Tools panel or in a dialog over the All layers page */
+  const addFormBody = (
+    <>
+      <div className="seg" role="radiogroup" aria-label="Layer type">
+        {(['xyz', 'wms'] as const).map((t) => (
+          <button
+            key={t}
+            type="button"
+            role="radio"
+            aria-checked={form.type === t}
+            className={form.type === t ? 'on' : ''}
+            onClick={() => {
+              setF({ type: t, maxZoom: t === 'wms' ? '18' : '19' });
+              setError('');
+            }}
+          >
+            {t === 'xyz' ? 'XYZ tiles' : 'WMS'}
+          </button>
+        ))}
+      </div>
+      {form.type === 'wms' && (
+        <div className="examples">
+          <span>Examples:</span>
+          {WMS_EXAMPLES.map((ex) => (
+            <button
+              key={ex.label}
+              type="button"
+              className="mini"
+              onClick={() => {
+                setF({ ...ex.fill, type: 'wms' });
+                setCaps(null);
+                setCapsState(ex.fill.wmsLayers ? '' : 'Click Load layers to choose a layer, or type its name.');
+              }}
+            >
+              {ex.label}
+            </button>
+          ))}
+        </div>
+      )}
+      <form onSubmit={addLayer} autoComplete="off">
+        <label className="field">
+          Your name or GitHub username (optional)
+          <input value={addedBy} maxLength={60} onChange={(e) => setAddedBy(e.target.value)} placeholder="e.g. your-github-username" />
+        </label>
+        <label className="field">
+          Layer name
+          <input value={form.name} onChange={(e) => setF({ name: e.target.value })} placeholder="My tiles" required />
+        </label>
+        <label className="field">
+          {form.type === 'wms' ? 'WMS service address' : 'URL template'}
+          <input
+            className="mono"
+            value={form.url}
+            onChange={(e) => setF({ url: e.target.value })}
+            placeholder={form.type === 'wms' ? 'https://example.com/geoserver/wms' : 'https://{s}.example.com/{z}/{x}/{y}.png'}
+            aria-invalid={!!problem && !!form.url}
+            required
+          />
+          {problem && form.url && <span className="hint warn">{problem}</span>}
+        </label>
+
+        {form.type === 'wms' && (
+          <>
+            <div className="layersrow">
+              <label className="field grow">
+                WMS layer name(s)
+                <input
+                  className="mono"
+                  value={form.wmsLayers}
+                  onChange={(e) => setF({ wmsLayers: e.target.value })}
+                  placeholder="e.g. india3 or lulc:BR_LULC50K_1112"
+                />
+              </label>
+              <button type="button" className="btn" onClick={loadLayers} disabled={capsState === 'loading'}>
+                {capsState === 'loading' ? 'Loading…' : 'Load layers'}
+              </button>
+            </div>
+            {capsState && capsState !== 'loading' && <p className="sub">{capsState}</p>}
+            {caps && caps.length > 0 && (
+              <div className="caps">
+                {caps.length > 8 && (
+                  <input
+                    type="search"
+                    value={capsFilter}
+                    onChange={(e) => setCapsFilter(e.target.value)}
+                    placeholder={`Filter ${caps.length} layers`}
+                    aria-label="Filter layers"
+                  />
+                )}
+                <ul>
+                  {caps
+                    .filter((c) => !capsFilter || `${c.name} ${c.title}`.toLowerCase().includes(capsFilter.toLowerCase()))
+                    .slice(0, 300)
+                    .map((c) => (
+                      <li key={c.name}>
+                        <label className="chk">
+                          <input type="checkbox" checked={selectedCaps.has(c.name)} onChange={() => toggleCap(c.name)} />
+                          <span>
+                            {c.title || c.name}
+                            {c.title && c.title !== c.name && <small className="mono"> {c.name}</small>}
+                          </span>
+                        </label>
+                      </li>
+                    ))}
+                </ul>
+              </div>
+            )}
+            <div className="three">
+              <label className="field">
+                Format
+                <select value={form.wmsFormat} onChange={(e) => setF({ wmsFormat: e.target.value })}>
+                  {WMS_FORMATS.map((f) => (
+                    <option key={f}>{f}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                Version
+                <select value={form.wmsVersion} onChange={(e) => setF({ wmsVersion: e.target.value })}>
+                  {WMS_VERSIONS.map((v) => (
+                    <option key={v}>{v}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                Projection
+                <select value={form.wmsCrs} onChange={(e) => setF({ wmsCrs: e.target.value })}>
+                  {WMS_CRS.map((c) => (
+                    <option key={c}>{c}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="two">
+              <label className="field">
+                Styles (optional)
+                <input value={form.wmsStyles} onChange={(e) => setF({ wmsStyles: e.target.value })} placeholder="default" />
+              </label>
+              <label className="chk end">
+                <input type="checkbox" checked={form.wmsTransparent} onChange={(e) => setF({ wmsTransparent: e.target.checked })} /> Transparent
+              </label>
+            </div>
+          </>
+        )}
+
+        {previewUrl && (
+          <div className="preview">
+            <img
+              key={previewUrl}
+              src={previewUrl}
+              alt="Preview of the tile at the map centre"
+              onLoad={() => setPreviewState('ok')}
+              onError={() => setPreviewState('bad')}
+            />
+            <span className={previewState === 'bad' ? 'warn' : previewState === 'ok' ? 'good' : ''}>
+              {previewState === 'ok' ? 'Tile loads ✓' : previewState === 'bad' ? 'This tile did not load' : 'Loading preview…'}
+              <br />
+              <small>
+                Tile at the map centre, z{Math.max(parseInt(form.minZoom) || 0, Math.min(zoom, parseInt(form.maxZoom) || 19))}
+                {form.type === 'wms' && previewState === 'ok' && ' · a blank tile can mean the layer has no data here'}
+              </small>
+            </span>
+          </div>
+        )}
+        <div className="two">
+          <label className="field">
+            Min zoom
+            <input type="number" min={0} max={24} value={form.minZoom} onChange={(e) => setF({ minZoom: e.target.value })} />
+          </label>
+          <label className="field">
+            Max zoom
+            <input type="number" min={0} max={24} value={form.maxZoom} onChange={(e) => setF({ maxZoom: e.target.value })} />
+          </label>
+        </div>
+        {form.type === 'xyz' && (
+          <div className="two">
+            <label className="field">
+              Subdomains
+              <input value={form.subdomains} onChange={(e) => setF({ subdomains: e.target.value })} placeholder="abc" />
+            </label>
+            <label className="chk end">
+              <input type="checkbox" checked={form.tms} onChange={(e) => setF({ tms: e.target.checked })} /> TMS (flip y)
+            </label>
+          </div>
+        )}
+        <label className="field">
+          Attribution (needed to save or suggest the layer)
+          <input value={form.attribution} onChange={(e) => setF({ attribution: e.target.value })} placeholder="© Provider" />
+        </label>
+        <div className="layersrow">
+          <label className="field grow">
+            Coverage area (optional): west, south, east, north
+            <input
+              className="mono"
+              value={form.bounds}
+              onChange={(e) => setF({ bounds: e.target.value })}
+              placeholder="Leave empty for worldwide layers"
+            />
+          </label>
+          <button
+            type="button"
+            className="btn"
+            title="Use the area currently shown on the map"
+            onClick={() => {
+              const v = mapRef.current?.getBounds();
+              if (v) setF({ bounds: fmtBounds([Math.max(-180, v.getWest()), Math.max(-85, v.getSouth()), Math.min(180, v.getEast()), Math.min(85, v.getNorth())]) });
+            }}
+          >
+            Use map view
+          </button>
+        </div>
+        <label className="field">
+          Source website (optional)
+          <input
+            type="url"
+            value={form.sourceUrl}
+            onChange={(e) => setF({ sourceUrl: e.target.value })}
+            placeholder="Page the layer was taken from, e.g. https://bhuvan.nrsc.gov.in/"
+          />
+        </label>
+        {error && <p className="msg warn">{error}</p>}
+        <button className="btn pri wide" type="submit">Add layer</button>
+      </form>
+      <p className="sub fine">
+        {form.type === 'wms'
+          ? 'WMS servers draw each tile on request, so they work at any zoom; max zoom is how far you want to allow. Respect the provider’s terms and credit them.'
+          : <>Placeholders {'{z} {x} {y}'}, optional {'{s}'} and {'{r}'}.</>}{' '}
+        Layers you add are saved in this browser only. To share one with everyone, use <b>{IS_DEV ? 'Save to file' : REPO_URL ? 'Suggest' : 'Code'}</b>.
+      </p>
+    </>
+  );
+
+  return (
+    <div className={`${panelOpen ? 'app' : 'app focus'}${drawer ? ` drawer-${drawer}` : ''}`}>
+      <header className="top">
+        <div className="brand">
+          <Logo size={30} />
+          <span>{APP_NAME}</span>
+        </div>
+        <div className="searchwrap">
+          <form className="goto" onSubmit={goTo} role="search">
+            <input
+              type="search"
+              value={goto}
+              onChange={(e) => {
+                setGoto(e.target.value);
+                if (!e.target.value) setPlaces(null);
+              }}
+              placeholder="Search a place, or type lat, lng, zoom"
+              aria-label="Search a place or enter coordinates"
+            />
+            <button className="btn pri" type="submit" disabled={searching}>
+              {searching ? '…' : 'Go'}
+            </button>
+          </form>
+          {places && (
+            <div className="places pop">
+              {places.length === 0 ? (
+                <p className="sub">No places found for “{goto}”.</p>
+              ) : (
+                <ul>
+                  {places.map((p, i) => (
+                    <li key={i}>
+                      <button onClick={() => flyToPlace(p)}>
+                        <span className="pn">{p.name}</span>
+                        {p.type && <span className="pt">{p.type}</span>}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="sub fine pfoot">
+                <span>
+                  Search by{' '}
+                  <a href="https://nominatim.org/" target="_blank" rel="noreferrer">
+                    Nominatim
+                  </a>{' '}
+                  · © OpenStreetMap contributors
+                </span>
+                <button className="link" onClick={() => setPlaces(null)}>
+                  Close
+                </button>
+              </p>
+            </div>
+          )}
+        </div>
+        <div className="topacts">
+          <button className="btn ghost" onClick={openGallery} title="See and search all layers (L)">
+            <FolderIcon /><span className="bl">All layers</span>
+          </button>
+          <button className="btn ghost" onClick={() => setAboutOpen(true)} title="What this is and how to use it">
+            <InfoIcon /><span className="bl">About</span>
+          </button>
+          <button className="btn ghost" onClick={() => copy(window.location.href, 'Link to this view copied')} title="Copy a link to this exact view">
+            <span className="bl">Copy link</span>
+            <span className="bs">Link</span>
+          </button>
+          <button className="icon" onClick={() => setPanelOpen((v) => !v)} title={panelOpen ? 'Hide side panels (P)' : 'Show side panels (P)'} aria-label="Toggle side panels">
+            {panelOpen ? '⤢' : '☰'}
+          </button>
+        </div>
+      </header>
+
+      <aside className="left" aria-label="Tools" aria-hidden={!panelOpen} onTouchStart={onDrawerTouchStart} onTouchEnd={onDrawerTouchEnd('left')}>
+        <div className="drawerhead">
+          <b>Tools</b>
+          <button className="icon" aria-label="Close tools" onClick={() => setDrawer('')}>‹</button>
+        </div>
+        <section className="sec sticky">
+          <div className="zoom">
+            <span className="zbig">{zoom}</span>
+            <div className="zmeta">
+              <div>
+                current zoom · <b>{selected.name}</b>
+              </div>
+              <div>
+                listed range <b>{selected.minZoom}–{selected.maxZoom}</b>
+                {probeHere && !probeHere.running && probeMax >= 0 && (
+                  <>
+                    {' '}· real max here <b className={probeMax < selected.maxZoom ? 'warn' : 'good'}>{probeMax}</b>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+          <div className="row">
+            <button className="btn sq" aria-label="Zoom out" onClick={() => mapRef.current?.zoomOut()}>−</button>
+            <input
+              type="range"
+              min={0}
+              max={MAP_MAX_ZOOM}
+              step={1}
+              value={zoom}
+              aria-label="Zoom level"
+              onChange={(e) => mapRef.current?.setZoom(+e.target.value)}
+            />
+            <button className="btn sq" aria-label="Zoom in" onClick={() => mapRef.current?.zoomIn()}>+</button>
+          </div>
+          <ZoomBar min={selected.minZoom} max={selected.maxZoom} zoom={zoom} probe={probeHere?.results} />
+          {message && <p className="msg warn">{message}</p>}
+        </section>
+
+        <section className="sec">
+          <h2>Probe this spot</h2>
+          <p className="sub">
+            Finds the highest zoom with real tiles at the map centre for <b>{selected.name}</b>.
+          </p>
+          <button className="btn pri wide" onClick={runProbe} disabled={probeHere?.running}>
+            {probeHere?.running ? 'Probing…' : 'Probe max zoom here'}
+          </button>
+          {probeHere && !probeHere.running && (
+            <p className="sub">
+              {probeMax < 0
+                ? 'No tiles loaded here at any zoom.'
+                : probeMax < selected.maxZoom
+                  ? `Tiles stop at z${probeMax} here, below the listed max of ${selected.maxZoom}.`
+                  : `Tiles load up to z${probeMax} here${probeMax > selected.maxZoom ? `, above the listed max of ${selected.maxZoom}` : ''}.`}{' '}
+              <button className="link" onClick={() => mapRef.current?.setView([probeHere.lat, probeHere.lng], Math.max(probeMax, 0))}>
+                Go to z{Math.max(probeMax, 0)}
+              </button>
+            </p>
+          )}
+          <p className="sub fine">Some servers return a blank “no data” image instead of an error, which counts as loaded.</p>
+        </section>
+
+        <section className="sec">
+          <h2>Compare</h2>
+          <label className="field">
+            Second layer, right of the divider
+            <select value={compare ? compare.id : ''} onChange={(e) => setCompareId(e.target.value)}>
+              <option value="">Off</option>
+              {all
+                .filter((b) => b.id !== selected.id)
+                .map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} (max {b.maxZoom})
+                  </option>
+                ))}
+            </select>
+          </label>
+        </section>
+
+        <section className="sec">
+          <h2>Overlay</h2>
+          <label className="field">
+            Layer drawn on top, e.g. a see-through WMS layer
+            <select value={overlay ? overlay.id : ''} onChange={(e) => setOverlayId(e.target.value)}>
+              <option value="">Off</option>
+              {all
+                .filter((b) => b.id !== selected.id)
+                .map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                    {b.type === 'wms' ? ' (WMS)' : ''}
+                  </option>
+                ))}
+            </select>
+          </label>
+          {overlay && (
+            <label className="field opac">
+              Opacity <b>{Math.round(opacity * 100)}%</b>
+              <input type="range" min={0} max={1} step={0.05} value={opacity} onChange={(e) => setOpacity(+e.target.value)} aria-label="Overlay opacity" />
+            </label>
+          )}
+        </section>
+
+        <section className="sec">
+          <h2>Display</h2>
+          <div className="opts">
+            <label className="chk"><input type="checkbox" checked={showGrid} onChange={(e) => setShowGrid(e.target.checked)} /> Tile grid</label>
+            <label className="chk"><input type="checkbox" checked={overzoom} onChange={(e) => setOverzoom(e.target.checked)} /> Overzoom past max</label>
+          </div>
+        </section>
+
+        <details className="sec add">
+          <summary>Add a layer</summary>
+          {!addModal && addFormBody}
+        </details>
+      </aside>
+
+      <main className="mapwrap">
+        <div ref={mapEl} className="map" />
+        <button className="edge l" onClick={() => setDrawer('left')} aria-label="Open tools: zoom, probe, compare, overlay, add layer">
+          <span className="ei">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+            </svg>
+          </span>
+          <span className="et">Tools</span>
+        </button>
+        <button className="edge r" onClick={() => setDrawer('right')} aria-label="Open base layers">
+          <span className="ei">
+            <Logo size={24} />
+          </span>
+          <span className="et">Layers</span>
+        </button>
+        <div className="zbadge" aria-live="polite">
+          <span className={loading ? 'dot on' : 'dot'} title={loading ? 'Loading tiles' : 'Tiles loaded'} />z {zoom}
+          <small>max {selected.maxZoom}</small>
+        </div>
+        {compare && (
+          <>
+            <div className="divider" style={{ left: `${divider * 100}%` }} onPointerDown={startDrag} role="separator" aria-label="Drag to compare layers">
+              <span className="grip">⇔</span>
+            </div>
+            <span className="side l">{selected.name} · max {selected.maxZoom}</span>
+            <span className="side r">{compare.name} · max {compare.maxZoom}</span>
+          </>
+        )}
+        {toast && !gallery && <div className="toast" role="status">{toast}</div>}
+      </main>
+
+      <aside className="right" aria-label="Base layers" aria-hidden={!panelOpen} onTouchStart={onDrawerTouchStart} onTouchEnd={onDrawerTouchEnd('right')}>
+        <div className="drawerhead">
+          <button className="icon" aria-label="Close base layers" onClick={() => setDrawer('')}>›</button>
+          <b>Base layer · {PREVIEW.label}</b>
+          <button className="link" onClick={() => { setDrawer(''); openGallery(); }}>
+            See all
+          </button>
+        </div>
+        <section className="sec">
+          <div className="rhead">
+            <h2>Base layer · preview of {PREVIEW.label}</h2>
+            <button className="link" onClick={openGallery}>
+              See all
+            </button>
+          </div>
+          <ul className="cards">
+            {all.map((b) => (
+              <li key={b.id} className={b.id === selected.id ? 'card on' : 'card'}>
+                <label className="thumb" htmlFor={`r_${b.id}`}>
+                  <Preview layer={b} showWhere />
+                  <span className="cap">
+                    <input type="radio" name="basemap" id={`r_${b.id}`} checked={b.id === selected.id}
+                      onChange={() => {
+                        setSelectedId(b.id);
+                        if (isPhone()) window.setTimeout(() => setDrawer(''), 250);
+                      }}
+                    />
+                    <span>{b.name}</span>
+                  </span>
+                </label>
+                <div className="meta">
+                  <span>
+                    z{b.minZoom}–{b.maxZoom}
+                    {b.type === 'wms' && <span className="tag wms">WMS</span>}
+                    {b.custom && <CustomTag />}
+                  </span>
+                  {b.sourceUrl && (
+                    <a href={b.sourceUrl} target="_blank" rel="noreferrer" title={b.sourceUrl}>
+                      Source ↗
+                    </a>
+                  )}
+                </div>
+                {(b.addedBy || b.addedOn) && (
+                  <div className="by">
+                    added{b.addedBy ? ` by ${b.addedBy}` : ''}
+                    {b.addedOn ? ` on ${formatDate(b.addedOn)}` : ''}
+                  </div>
+                )}
+                {b.custom && <span className="acts">{layerActions(b)}</span>}
+              </li>
+            ))}
+          </ul>
+          {custom.length > 1 && (
+            <button className="btn wide" onClick={() => copy(custom.map((b) => toCode(b)).join('\n'), `Copied ${custom.length} layers as code`)}>
+              Copy all my layers as code
+            </button>
+          )}
+        </section>
+      </aside>
+
+      <footer className="status">
+        <span className={loading ? 'dot on' : 'dot'} title={loading ? 'Loading tiles' : 'Tiles loaded'} />
+        <span>
+          Centre <b className="mono">{center.lat.toFixed(5)}, {center.lng.toFixed(5)}</b>
+        </span>
+        <span>
+          Tile <b className="mono">{zoom}/{t.x}/{t.y}</b>
+        </span>
+        <span>
+          Scale <b className="mono">{metresPerPixel >= 1 ? metresPerPixel.toFixed(2) : metresPerPixel.toFixed(3)} m/px</b>
+        </span>
+        <span className={tiles.bad ? 'bad' : ''}>
+          Tiles <b className="mono">{tiles.ok} ok · {tiles.bad} failed</b>
+        </span>
+        <span className="grow" />
+        <span className="keys" tabIndex={0} aria-describedby="keypop">
+          Shortcuts
+          <span className="keypop" id="keypop" role="tooltip">
+            <span><kbd>1</kbd>–<kbd>9</kbd> base layer (list order)</span>
+            <span><kbd>/</kbd> search</span>
+            <span><kbd>C</kbd> compare on/off</span>
+            <span><kbd>G</kbd> tile grid</span>
+            <span><kbd>L</kbd> all layers page</span>
+            <span><kbd>P</kbd> hide/show panels</span>
+            <span><kbd>+</kbd> <kbd>−</kbd> zoom</span>
+            <span><kbd>Esc</kbd> close dialogs</span>
+          </span>
+        </span>
+      </footer>
+
+      {gallery && (
+        <div className="gallery" role="dialog" aria-modal="true" aria-labelledby="gal-title">
+          <div className="ghead">
+            <div className="brand">
+              <Logo size={30} />
+              <span>{APP_NAME}</span>
+            </div>
+            <div className="gheadacts">
+              <button className="btn ghost" onClick={() => setAddModal(true)} title="Add your own XYZ or WMS layer">
+                <PlusIcon />
+                <span>Add a layer</span>
+              </button>
+              <button className="btn pri" onClick={closeGallery}>
+                ← Back to map
+              </button>
+            </div>
+          </div>
+          <div className="gmain">
+            <h1 id="gal-title">
+              All layers <span className="count">{galleryList.length === all.length ? all.length : `${galleryList.length} of ${all.length}`}</span>
+            </h1>
+            <div className="gtools">
+              <input
+                type="search"
+                value={gq}
+                onChange={(e) => setGq(e.target.value)}
+                placeholder="Search by name, provider, WMS layer, type or contributor"
+                aria-label="Search layers"
+                autoFocus
+              />
+              <div className="chips" role="radiogroup" aria-label="Filter layers">
+                {(
+                  [
+                    ['all', 'All'],
+                    ['xyz', 'XYZ tiles'],
+                    ['wms', 'WMS'],
+                    ['shared', 'Shared'],
+                    ['local', 'Local'],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button key={k} role="radio" aria-checked={gKind === k} className={gKind === k ? 'chip on' : 'chip'} onClick={() => setGKind(k)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {galleryList.length === 0 ? (
+              <p className="empty">
+                No layers match{gq ? ` “${gq}”` : ''}.{' '}
+                <button
+                  className="link"
+                  onClick={() => {
+                    setGq('');
+                    setGKind('all');
+                  }}
+                >
+                  Show all layers
+                </button>
+              </p>
+            ) : (
+              <ul className="ggrid">
+                {galleryList.map((b) => (
+                  <li key={b.id} className={b.id === selected.id ? 'gcard on' : 'gcard'}>
+                    <div className="thumb">
+                      <Preview layer={b} showWhere />
+                    </div>
+                    <div className="gbody">
+                      <h3>
+                        {b.name}
+                        {b.type === 'wms' && <span className="tag wms">WMS</span>}
+                        {b.custom && <CustomTag />}
+                      </h3>
+                      <p className="gmeta">
+                        {b.type === 'wms' ? 'WMS' : 'XYZ tiles'} · zoom {b.minZoom}–{b.maxZoom} · {b.bounds ? 'regional' : 'worldwide'}
+                        {b.wmsLayers && (
+                          <>
+                            {' '}
+                            · <span className="mono">{b.wmsLayers}</span>
+                          </>
+                        )}
+                      </p>
+                      <p className="gmeta">
+                        {b.sourceUrl ? (
+                          <a href={b.sourceUrl} target="_blank" rel="noreferrer">
+                            {host(b.sourceUrl) || 'Source'} ↗
+                          </a>
+                        ) : (
+                          <span>Tiles from {host(b.url) || 'unknown host'}</span>
+                        )}
+                        {(b.addedBy || b.addedOn) && (
+                          <span className="byline">
+                            {' '}
+                            · added{b.addedBy ? ` by ${b.addedBy}` : ''}
+                            {b.addedOn ? ` on ${formatDate(b.addedOn)}` : ''}
+                          </span>
+                        )}
+                      </p>
+                      <div className="gacts">
+                        <button
+                          className="btn pri"
+                          onClick={() => {
+                            setSelectedId(b.id);
+                            closeGallery();
+                          }}
+                          disabled={b.id === selected.id}
+                        >
+                          {b.id === selected.id ? 'Currently on map' : 'Use on map'}
+                        </button>
+                        <button
+                          className="btn"
+                          onClick={() => {
+                            setCompareId(b.id);
+                            closeGallery();
+                          }}
+                          disabled={b.id === selected.id}
+                        >
+                          Compare
+                        </button>
+                      </div>
+                      {b.custom && <div className="acts gown">{layerActions(b)}</div>}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+      {toast && gallery && <div className="toast gtoast" role="status">{toast}</div>}
+      {drawer && <div className="backdrop" onClick={() => setDrawer('')} aria-hidden="true" />}
+      {addModal && (
+        <div className="modal addmodal" role="dialog" aria-modal="true" aria-labelledby="add-title" onClick={() => { setAddModal(false); setError(''); }}>
+          <div className="box add" onClick={(e) => e.stopPropagation()}>
+            <div className="addhead">
+              <h2 id="add-title">Add a layer</h2>
+              <button className="x" onClick={() => { setAddModal(false); setError(''); }} aria-label="Close">✕</button>
+            </div>
+            {addFormBody}
+          </div>
+        </div>
+      )}
+
+      {aboutOpen && (
+        <div className="modal" role="dialog" aria-modal="true" aria-labelledby="about-title" onClick={closeAbout}>
+          <div className="box about" onClick={(e) => e.stopPropagation()}>
+            <div className="abouthead">
+              <Logo size={44} />
+              <h2 id="about-title">{APP_NAME}</h2>
+            </div>
+            <p>
+              Check how far basemap layers looks! <br /><br /> Tile servers list a maximum zoom, but real coverage varies by place: some areas run out of
+              detail early. This tool shows the current zoom, compares layers side by side, and probes where tiles stop, for XYZ tile layers and WMS
+              services such as ISRO’s Bhuvan.
+            </p>
+            <h3>How to use it</h3>
+            <ol>
+              <li><b>Find a place</b> with the search box at the top, or type <code>lat, lng, zoom</code>.</li>
+              <li><b>Pick a base layer</b> on the right. The big number on the left is the current zoom.</li>
+              <li><b>Probe max zoom here</b> tests the tile under the map centre at every zoom and shows where it really stops.</li>
+              <li><b>Compare</b> puts a second layer beside the first with a divider you can drag; <b>Overlay</b> draws one on top, with opacity.</li>
+              <li><b>Add a layer</b> (bottom left) for any XYZ or WMS service, with its source website and your name.</li>
+              <li><b>Copy link</b> shares exactly what you’re looking at. Hover over <b>Shortcuts</b> in the status bar for keyboard keys.</li>
+            </ol>
+            <h3>Sharing layers</h3>
+            <p>
+              Layers you add stay in your browser.{' '}
+              {REPO_URL
+                ? 'Use Suggest on a layer to propose it on GitHub; once a maintainer merges it, everyone sees it.'
+                : 'To share one, copy it with Code and add it to src/basemaps.tsx in the project.'}
+            </p>
+            <p className="note">
+              <b>Terms of use:</b> the layers shown here belong to their providers. To use any of them in your own work, please refer to the
+              original source for its terms and conditions, and keep the attribution it requires.
+            </p>
+            <p className="fine sub">
+              Built with Leaflet and open map data © OpenStreetMap contributors. Made with Claude (Anthropic’s AI assistant). The code is released
+              under CC0 1.0.
+            </p>
+            <div className="aboutacts">
+              {REPO_URL && (
+                <a className="btn" href={REPO_URL} target="_blank" rel="noreferrer">
+                  Project on GitHub ↗
+                </a>
+              )}
+              <button className="btn pri" onClick={closeAbout} autoFocus>
+                Start
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {alertMsg && (
+        <div className="modal" role="alertdialog" aria-modal="true" aria-label="Message" onClick={() => setAlertMsg('')}>
+          <div className="box" onClick={(e) => e.stopPropagation()}>
+            <p>{alertMsg}</p>
+            <button className="btn pri" onClick={() => setAlertMsg('')} autoFocus>OK</button>
+          </div>
+        </div>
+      )}
+      {dialog !== null && (
+        <div className="modal" role="dialog" aria-modal="true" aria-label="Copy text" onClick={() => setDialog(null)}>
+          <div className="box" onClick={(e) => e.stopPropagation()}>
+            <p>Copying was blocked. Select the text and copy it yourself:</p>
+            <textarea readOnly value={dialog} rows={10} onFocus={(e) => e.currentTarget.select()} autoFocus />
+            <button className="btn pri" onClick={() => setDialog(null)}>Close</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A small map drawn from four tiles of the layer: the preview region (PREVIEW in src/config.ts), or the layer's own area. */
+function Preview({ layer, showWhere = false }: { layer: Basemap; showWhere?: boolean }) {
+  const f = previewFrame(layer, PREVIEW);
+  if (!f) return <span className="noprev">No preview</span>;
+  const n = 2 ** f.z;
+  return (
+    <>
+      <span className="mosaic" style={{ left: f.left, top: f.top }} aria-hidden="true">
+        {[f.y0, f.y0 + 1].map((ty) =>
+          [f.x0, f.x0 + 1].map((tx) => (
+            <img
+              key={`${tx}/${ty}`}
+              src={tileUrl(layer, f.z, ((tx % n) + n) % n, ty)}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              onLoad={(e) => (e.currentTarget.style.opacity = '1')}
+            />
+          )),
+        )}
+      </span>
+      {showWhere && f.own && <span className="where">Layer area · z{f.z}</span>}
+    </>
+  );
+}
+
+/** A strip of cells z0…z22: the listed range, the current zoom and, after a probe, which zooms really load here. */
+function ZoomBar({ min, max, zoom, probe }: { min: number; max: number; zoom: number; probe?: (boolean | null)[] }) {
+  return (
+    <div className="zbar" aria-label={`Listed zoom range ${min} to ${max}, current zoom ${zoom}`}>
+      {Array.from({ length: PROBE_MAX + 1 }, (_, z) => {
+        const p = probe?.[z];
+        const cls = ['c', z >= min && z <= max ? 'in' : '', p === true ? 'ok' : p === false ? 'no' : '', z === zoom ? 'cur' : ''].join(' ');
+        return (
+          <span key={z} className={cls} title={`z${z}${p === true ? ' · loads here' : p === false ? ' · no tile here' : ''}`}>
+            {z % 5 === 0 || z === zoom ? z : ''}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
