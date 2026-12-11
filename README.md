@@ -1,4 +1,5 @@
 # LayerScout
+[Explore](https://abhiraisinghani.github.io/LayerScout/#layers)
 
 *Check, compare and collect basemap layers.*
 
@@ -317,7 +318,7 @@ Built with React 18, TypeScript, Vite and Leaflet 1.9.4.
 
 ## How it was created
 
-The project was built in a conversation with Claude, Anthropic's AI assistant, in December 2026:
+The project was built in a conversation with Claude, Anthropic's AI assistant:
 
 1. The user asked for a tool to check zoom levels of openly available XYZ basemaps in Leaflet, with some layers built in, a way to add more from the panel, and the current zoom level shown.
 2. Claude first wrote the tool as a single HTML file. The tile servers block requests from inside Claude's own preview, so the user moved to hosting it on GitHub.

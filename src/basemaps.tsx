@@ -159,6 +159,8 @@ export const BASEMAPS: Basemap[] = [
     addedOn: "2026-12-11",
   },
 
+  // Added from the app by Abhishek Raisinghani on 2026-12-11
+
     {
     id: "esri-world-topographic-map",
     name: "Esri World Topographic Map",
@@ -170,8 +172,6 @@ export const BASEMAPS: Basemap[] = [
     addedBy: "Abhishek Raisinghani",
     addedOn: "2026-12-11",
   },
-
-  
 
   // Added from the app by Abhishek Raisinghani on 2026-12-11
   {
@@ -199,6 +199,21 @@ export const BASEMAPS: Basemap[] = [
     addedBy: "Abhishek Raisinghani",
     addedOn: "2026-12-11",
   },
+
+  // Added from the app by Abhishek Raisinghani on 2026-12-11
+
+    {
+    id: "esri-world-gray-canvas",
+    name: "Esri World Gray Canvas",
+    url: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+    minZoom: 0,
+    maxZoom: 19,
+    attribution: "Esri — Esri, DeLorme, NAVTEQ",
+    sourceUrl: "https://mapkmltools.com/blog/free-xyz-tile-map-providers",
+    addedBy: "Abhishek Raisinghani",
+    addedOn: "2026-12-11",
+  },
+  
 ];
 
 /** Tag for layers that exist only in this browser (added in the panel, not yet in this file). */
