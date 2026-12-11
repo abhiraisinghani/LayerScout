@@ -156,7 +156,7 @@ A layer you add is marked **Local**: it's saved **only in the browser of the per
 When you run the project with `npm run dev`, each layer you add has a **Save to file** button. It writes the layer straight into `src/basemaps.tsx`, with your name (`addedBy`) and the date (`addedOn`), and a comment line above it:
 
 ```ts
-  // Added from the app by priya-gis on 2026-12-11
+  // Added from the app by abhi-gis on 2026-12-11
   {
     id: "wikimedia-maps",
     name: "Wikimedia Maps",
