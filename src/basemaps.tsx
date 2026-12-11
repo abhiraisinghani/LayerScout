@@ -158,6 +158,20 @@ export const BASEMAPS: Basemap[] = [
     addedBy: "Abhishek Raisinghani",
     addedOn: "2026-12-11",
   },
+
+    {
+    id: "esri-world-topographic-map",
+    name: "Esri World Topographic Map",
+    url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
+    minZoom: 0,
+    maxZoom: 19,
+    attribution: "Esri, Maxar, Earthstar Geographics, and the GIS User Community",
+    sourceUrl: "https://mapkmltools.com/blog/free-xyz-tile-map-providers",
+    addedBy: "Abhishek Raisinghani",
+    addedOn: "2026-12-11",
+  },
+
+  
 ];
 
 /** Tag for layers that exist only in this browser (added in the panel, not yet in this file). */
