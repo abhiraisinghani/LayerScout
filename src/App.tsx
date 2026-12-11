@@ -3,7 +3,7 @@ import L from 'leaflet';
 import { BASEMAPS, DEFAULT_BASEMAP_ID, CustomTag, type Basemap } from './basemaps';
 import { findDuplicate, urlProblem } from './validate';
 import { parseWmtsCapabilities, wmtsCapabilitiesUrl, type WmtsOption } from './wmts';
-import { formatDate, makeId, toCode, today } from './basemapCode';
+import { formatDate, makeId, toCodeWithNote, today } from './basemapCode';
 import { APP_NAME, PREVIEW, REPO_URL } from './config';
 import { ExpandIcon, FolderIcon, InfoIcon, LinkIcon, Logo, PanelsIcon, PlusIcon } from './Logo';
 import { WMS_CRS, WMS_FORMATS, WMS_VERSIONS, capabilitiesUrl, previewFrame, tileUrl } from './tiles';
@@ -1009,7 +1009,7 @@ export default function App() {
       `Please add this layer to \`src/basemaps.tsx\`.`,
       '',
       '```ts',
-      toCode(b),
+      toCodeWithNote(b),
       '```',
       '',
       `- Tested at zoom ${zoom} near ${center.lat.toFixed(4)}, ${center.lng.toFixed(4)}`,
@@ -1041,7 +1041,7 @@ export default function App() {
           Suggest
         </a>
       )}
-      <button className="mini" title="Copy as code for src/basemaps.tsx" onClick={() => copy(toCode(b, makeId(b.name, all.map((x) => x.id))), 'Copied as code')}>
+      <button className="mini" title="Copy as code for src/basemaps.tsx" onClick={() => copy(toCodeWithNote(b, makeId(b.name, all.map((x) => x.id))), 'Copied as code')}>
         Code
       </button>
       <button className="x" aria-label={`Remove ${b.name}`} title="Remove" onClick={() => removeLayer(b)}>
@@ -1671,7 +1671,7 @@ export default function App() {
             ))}
           </ul>
           {custom.length > 1 && (
-            <button className="btn wide" onClick={() => copy(custom.map((b) => toCode(b)).join('\n'), `Copied ${custom.length} layers as code`)}>
+            <button className="btn wide" onClick={() => copy(custom.map((b) => toCodeWithNote(b)).join('\n'), `Copied ${custom.length} layers as code`)}>
               Copy all my layers as code
             </button>
           )}

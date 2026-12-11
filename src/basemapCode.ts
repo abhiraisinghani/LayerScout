@@ -103,3 +103,11 @@ export function insertEntry(source: string, entry: Basemap, note?: string): stri
 export function addedNote(entry: Basemap, via: string): string {
   return `Added ${via}${entry.addedBy ? ` by ${entry.addedBy}` : ''}${entry.addedOn ? ` on ${entry.addedOn}` : ''}`;
 }
+
+/**
+ * The entry with its "// Added from the app by <name> on <date>" comment line above it,
+ * as copied by the app's Code and Copy all buttons and sent with Suggest.
+ */
+export function toCodeWithNote(b: Basemap, id = makeId(b.name)): string {
+  return `  // ${oneLine(addedNote(b, 'from the app'))}\n${toCode(b, id)}`;
+}
