@@ -1,4 +1,5 @@
 # LayerScout
+[Explore](https://abhiraisinghani.github.io/LayerScout/#layers)
 
 *Check, compare and collect basemap layers.*
 
