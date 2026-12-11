@@ -21,7 +21,9 @@ export function urlProblem(url: string, type: Basemap['type'] = 'xyz'): string {
     if (/[?&]request=getmap/i.test(url)) return 'Use the service address only, without a GetMap request';
     return '';
   }
-  const missing = ['{z}', '{x}'].filter((p) => !url.includes(p));
+  // {zz} is the zoom as two digits ("05"), used by some WMTS servers.
+  const missing = /\{zz?\}/.test(url) ? [] : ['{z}'];
+  if (!url.includes('{x}')) missing.push('{x}');
   if (!/\{-?y\}/.test(url)) missing.push('{y}');
   return missing.length ? `Missing ${missing.join(', ')}` : '';
 }

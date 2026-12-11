@@ -172,6 +172,33 @@ export const BASEMAPS: Basemap[] = [
   },
 
   
+
+  // Added from the app by Abhishek Raisinghani on 2026-12-11
+  {
+    id: "carte-de-base-avec-3d",
+    name: "Carte de base avec 3D",
+    url: "https://wmts1.geoportail.lu//opendata/wmts/basemap_3d/GLOBAL_WEBMERCATOR/{zz}/{x}/{y}.png",
+    minZoom: 0,
+    maxZoom: 19,
+    attribution: "Administration du cadastre et de la topographie, data.europa.eu",
+    sourceUrl: "https://data.europa.eu/data/datasets/cartes-topographiques-services-wms-et-wmts?locale=en",
+    addedBy: "Abhishek Raisinghani",
+    addedOn: "2026-12-11",
+  },
+
+  // Added from the app by Abhishek Raisinghani on 2026-12-11
+  {
+    id: "mnt-public-issu-de-la-campagne-lidar-2019",
+    name: "MNT public issu de la campagne LiDAR 2019",
+    url: "https://wmts1.geoportail.lu//opendata/wmts/lidar_2019_mnt_public/GLOBAL_WEBMERCATOR_4_V3/{zz}/{x}/{y}.png",
+    minZoom: 0,
+    maxZoom: 21,
+    attribution: "Administration du cadastre et de la topographie, data.europa.eu",
+    bounds: [5.7201, 49.438, 6.5462, 50.185],
+    sourceUrl: "https://data.europa.eu/data/datasets/cartes-topographiques-services-wms-et-wmts?locale=en",
+    addedBy: "Abhishek Raisinghani",
+    addedOn: "2026-12-11",
+  },
 ];
 
 /** Tag for layers that exist only in this browser (added in the panel, not yet in this file). */

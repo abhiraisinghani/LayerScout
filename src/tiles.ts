@@ -69,6 +69,7 @@ export function tileUrl(b: Basemap, z: number, x: number, y: number): string {
   return b.url
     .replace(/\{s\}/g, s)
     .replace(/\{z\}/g, String(z))
+    .replace(/\{zz\}/g, String(z).padStart(2, '0'))
     .replace(/\{x\}/g, String(x))
     .replace(/\{-y\}/g, String(n - 1 - y))
     .replace(/\{y\}/g, String(b.tms ? n - 1 - y : y))

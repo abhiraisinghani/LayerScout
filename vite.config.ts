@@ -61,15 +61,15 @@ function basemapWriter(): Plugin {
 }
 
 /**
- * Tile fetcher for the probe: GET /__tile?url=<tile address>.
+ * Tile fetcher for the probe, and for WMS/WMTS "Load layers": GET /__tile?url=<address>.
  *
  * Some tile servers (Bhuvan, for one) don't send CORS headers, so the page can show their tiles but
  * can't read them, and the probe can't tell a "no data" or empty tile from a real one. The dev server
  * isn't bound by CORS, so it fetches the tile and hands it back. Only active with `npm run dev`.
  *
  * Kept narrow on purpose: only the local dev page may call it, only public http(s) addresses are
- * fetched (never this computer or the local network), only images or WMS error replies come back,
- * at most 5 MB, within 15 seconds.
+ * fetched (never this computer or the local network), only images or XML (WMS/WMTS layer lists and
+ * error replies) come back, at most 20 MB, within 15 seconds.
  */
 const PRIVATE_HOST =
   /^(localhost|.*\.localhost|.*\.local|0\.0\.0\.0|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|\[?::1?\]?|\[?f[cd][0-9a-f:]*\]?|\[?fe80:[0-9a-f:]*\]?)$/i;
@@ -123,7 +123,7 @@ function tileFetcher(): Plugin {
           const type = upstream.headers.get('content-type') || '';
           if (!/^image\/|xml/i.test(type)) return fail(502, `Unexpected reply type: ${type || 'none'}`);
           const body = Buffer.from(await upstream.arrayBuffer());
-          if (body.length > 5 * 1024 * 1024) return fail(502, 'Tile too large.');
+          if (body.length > 20 * 1024 * 1024) return fail(502, 'Reply too large.');
           res.statusCode = upstream.status;
           res.setHeader('Content-Type', type);
           res.setHeader('Cache-Control', 'private, max-age=300');
