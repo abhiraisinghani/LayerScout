@@ -1,4 +1,5 @@
 # LayerScout
+
 [Explore](https://abhiraisinghani.github.io/LayerScout/#layers)
 
 *Check, compare and collect basemap layers.*
@@ -55,6 +56,7 @@ The logo is in `src/Logo.tsx`, with the same drawing in `public/favicon.svg` for
 
 - **Current zoom** shown in large text at the top of the left panel, which stays in view while the panel scrolls, and as a badge on the map. A strip of cells from z0 to z22 shows the layer's listed range and the current zoom.
 - **Probe max zoom here:** requests the tile under the map centre at each zoom level, from the layer's minimum upward, and finds the highest zoom that really has tiles at that spot. The result appears on the zoom strip (green = loads, striped = missing). It's compared with the listed maximum, and a link takes you to that zoom. The probe stops after two missing zooms in a row, so it sends only a few requests.
+
   - **"No data" tiles count as missing.** Some servers answer with a picture instead of an error: Esri, for example, sends a grey "Map data not yet available" image, and WMS servers send an empty, see-through tile where there's nothing to draw. The probe reads each tile and counts a fully see-through tile, or the same picture coming back at several zooms, as missing. For a WMS layer it keeps going past empty zooms, since some WMS layers only appear when zoomed in.
   - **Servers that block reading their tiles** (no CORS header, e.g. Bhuvan) can't be checked this way on the live site: there the probe only knows whether an image loaded. With `npm run dev`, the dev server fetches those tiles for the probe instead (`/__tile` in `vite.config.ts`), so the check works for them too. That fetcher only answers the local dev page and only fetches public `http(s)` addresses, never your computer or local network.
 - **Compare two layers:** switch **Compare** to **On** (or press C), pick a second layer, and drag the divider across the map. Switching it **Off** keeps your pick for next time. Only one of Compare and Overlay is on at a time: switching one on switches the other off. Picking a new base layer switches both off. Each side is labelled with the layer's name and maximum zoom.
@@ -62,16 +64,15 @@ The logo is in `src/Logo.tsx`, with the same drawing in `public/favicon.svg` for
 - **Place search and go to coordinates:** type a place name (for example `Connaught Place, Delhi`) and choose from the results, or type `lat, lng` or `lat, lng, zoom` to jump straight there. Place search uses OpenStreetMap's free [Nominatim](https://nominatim.org/) service. Following its [usage policy](https://operations.osmfoundation.org/policies/nominatim/), it searches only when you press Go or Enter, never while you type, and sends at most one request per second. Coordinates never go to the service.
 - **5 built-in basemaps, all openly available.** Each uses open OpenStreetMap data, is served free by a community or non-profit tile server, and needs no API key or account:
 
-  | Layer | Served by | Zoom |
-  | --- | --- | --- |
-  | OpenStreetMap Standard | OpenStreetMap Foundation | 0–19 |
+  | Layer                  | Served by                                                     | Zoom  |
+  | ---------------------- | ------------------------------------------------------------- | ----- |
+  | OpenStreetMap Standard | OpenStreetMap Foundation                                      | 0–19 |
   | OSM Humanitarian (HOT) | OpenStreetMap France, for the Humanitarian OpenStreetMap Team | 0–19 |
-  | OSM France | OpenStreetMap France | 0–20 |
-  | OpenTopoMap | OpenTopoMap | 0–17 |
-  | CyclOSM | OpenStreetMap France | 0–20 |
+  | OSM France             | OpenStreetMap France                                          | 0–20 |
+  | OpenTopoMap            | OpenTopoMap                                                   | 0–17 |
+  | CyclOSM                | OpenStreetMap France                                          | 0–20 |
 
   Commercial services such as CARTO, Esri, Google, Mapbox, Stadia Maps and MapTiler are left out because they need an API key or a licence. You can still test them by adding them with **Add layer** and your own key.
-
 - **Add your own layer, XYZ, WMS or WMTS,** with **Add layer** in the top bar (your name, layer name, URL template, min/max zoom, subdomains, TMS, attribution). The date it was added is recorded automatically. The URL is checked as you type, a warning at the top of the dialog says if the layer is already in the list, and a **live preview** shows the tile at the map centre, so you know the template works before adding it. Then make it permanent with **Save to file** (when running locally) or **Suggest** (on the live site), copy it with **Code**, or remove it with × (see [Where added layers are saved](#where-added-layers-are-saved)).
 - **WMS layers:** add any OGC Web Map Service, for example [Bhuvan](https://bhuvan.nrsc.gov.in/) from ISRO/NRSC. **Load layers** reads the server's layer list (GetCapabilities) so you can tick the layers you want, and one-click **examples** fill in Bhuvan's service addresses. You can set the format, WMS version (1.1.1 or 1.3.0), projection (EPSG:3857 or EPSG:4326), styles and transparency. WMS layers work everywhere XYZ layers do: as the base layer, in compare mode, as an overlay, in the probe, and in Save to file, Suggest and the list check. They're marked **WMS** in the list.
 - **Overlay with opacity:** switch **Overlay** to **On** to draw a second layer on top of the base layer, typically a see-through WMS layer such as a land-use map, and set its opacity with a slider. The overlay is kept in shareable links.
@@ -81,19 +82,18 @@ The logo is in `src/Logo.tsx`, with the same drawing in `public/favicon.svg` for
 - **Status bar details:** centre coordinates, the tile under the centre (`z/x/y`) and metres per pixel.
 - **Keyboard shortcuts** (also listed under **Shortcuts** in the status bar):
 
-  | Key | Action |
-  | --- | --- |
-  | `1`–`9` | Switch to that layer in the list |
-  | `C` | Compare on/off |
-  | `G` | Tile grid on/off |
-  | `P` | Hide/show the side panels |
-  | `L` | Open the All layers page |
-  | `A` | Open the Add layer dialog |
-  | `E` | Zoom to the selected layer's extent |
-  | `Esc` | Close dialogs and search results |
-  | `/` | Jump to the search box |
-  | `+` / `−` | Zoom in/out |
-
+  | Key            | Action                              |
+  | -------------- | ----------------------------------- |
+  | `1`–`9`   | Switch to that layer in the list    |
+  | `C`          | Compare on/off                      |
+  | `G`          | Tile grid on/off                    |
+  | `P`          | Hide/show the side panels           |
+  | `L`          | Open the All layers page            |
+  | `A`          | Open the Add layer dialog           |
+  | `E`          | Zoom to the selected layer's extent |
+  | `Esc`        | Close dialogs and search results    |
+  | `/`          | Jump to the search box              |
+  | `+` / `−` | Zoom in/out                         |
 - Light and dark themes follow your system setting. On phones and tablets the map fills the screen, with the tools and base layers in slide-in drawers.
 
 ## How to use
@@ -124,10 +124,10 @@ A WMS server draws each map image on request, for the area and size asked for. L
 
 **Bhuvan (ISRO/NRSC).** In WMS mode the form has two examples:
 
-| Example | Service address | Layer |
-| --- | --- | --- |
-| Bhuvan vector base | `https://bhuvan-vec1.nrsc.gov.in/bhuvan/gwc/service/wms` | `india3` |
-| Bhuvan thematic services | `https://bhuvan-vec2.nrsc.gov.in/bhuvan/wms` | choose with **Load layers**, or type a name from [Bhuvan's thematic services list](https://bhuvan-app1.nrsc.gov.in/2dresources/bhuvanstore2.php), e.g. `lulc:BR_LULC50K_1112` |
+| Example                  | Service address                                            | Layer                                                                                                                                                                                    |
+| ------------------------ | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Bhuvan vector base       | `https://bhuvan-vec1.nrsc.gov.in/bhuvan/gwc/service/wms` | `india3`                                                                                                                                                                               |
+| Bhuvan thematic services | `https://bhuvan-vec2.nrsc.gov.in/bhuvan/wms`             | choose with **Load layers**, or type a name from [Bhuvan&#39;s thematic services list](https://bhuvan-app1.nrsc.gov.in/2dresources/bhuvanstore2.php), e.g. `lulc:BR_LULC50K_1112` |
 
 The addresses and layer names come from Bhuvan's own documentation and may change. They weren't tested against the live servers while building this tool. Bhuvan's thematic layers are usually see-through, so show them as an **Overlay** on top of an OpenStreetMap base layer.
 
@@ -163,7 +163,7 @@ When you run the project with `npm run dev`, each layer you add has a **Save to 
     url: "https://maps.wikimedia.org/osm-intl/{z}/{x}/{y}.png",
     minZoom: 0,
     maxZoom: 19,
-    attribution: "&copy; OpenStreetMap contributors, Wikimedia",
+    attribution: "© OpenStreetMap contributors, Wikimedia",
     addedBy: "priya-gis",
     addedOn: "2026-12-11",
   },
@@ -188,6 +188,7 @@ The workflow `.github/workflows/add-basemap-from-issue.yml` then runs automatica
 The last step is deliberately manual. Merging automatically would let anyone on the internet put any URL on your site.
 
 **One-time setup on GitHub:**
+
 - In `src/config.ts`, set `REPO_URL` to your repository, for example `https://github.com/your-name/layerscout`, so the Suggest button appears.
 - In **Settings → Actions → General → Workflow permissions**, tick **Allow GitHub Actions to create and approve pull requests**.
 
@@ -256,7 +257,7 @@ All default basemap data is in **[`src/basemaps.tsx`](src/basemaps.tsx)**. Each 
   subdomains: 'abc',
   minZoom: 0,
   maxZoom: 17,                    // the server's native maximum
-  attribution: '&copy; OpenStreetMap contributors, SRTM | &copy; OpenTopoMap (CC-BY-SA)',
+  attribution: '© OpenStreetMap contributors, SRTM | © OpenTopoMap (CC-BY-SA)',
   bounds: [68, 6, 98, 37],        // optional: [west, south, east, north] for regional layers
   sourceUrl: 'https://opentopomap.org/', // optional: the website the layer comes from
   addedBy: 'your-github-username', // optional: who contributed it, shown in the list
@@ -343,9 +344,9 @@ The code was written by an AI and has not yet been reviewed by a person. Check i
 
 The map data is open (OpenStreetMap, under the ODbL), but the tile servers are run by volunteers and non-profits on donated resources. This tool is meant for light, interactive checking. Don't use these servers for heavy traffic or bulk downloading. Before using any of these layers in your own product, read the server's policy:
 
-- OpenStreetMap: <https://operations.osmfoundation.org/policies/tiles/>
-- OpenStreetMap France (HOT, OSM France, CyclOSM): <https://www.openstreetmap.fr/>
-- OpenTopoMap: <https://opentopomap.org/about>
+- OpenStreetMap: [https://operations.osmfoundation.org/policies/tiles/](https://operations.osmfoundation.org/policies/tiles/)
+- OpenStreetMap France (HOT, OSM France, CyclOSM): [https://www.openstreetmap.fr/](https://www.openstreetmap.fr/)
+- OpenTopoMap: [https://opentopomap.org/about](https://opentopomap.org/about)
 
 This applies to every layer, including WMS services and layers added by users: **to use a layer, refer to its original source for its terms and conditions.** Where a layer has a source website, its card links to it as **Source ↗**.
 

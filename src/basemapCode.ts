@@ -29,6 +29,18 @@ export function formatDate(iso: string): string {
   return `${+m[3]} ${months[+m[2] - 1] ?? ''} ${m[1]}`;
 }
 
+/**
+ * Makes sure an attribution starts with "&copy; ".
+ * "OSM" -> "&copy; OSM"; "© OSM" or "(c) OSM" -> "&copy; OSM"; text already starting
+ * with "&copy;" is kept as is. Empty text stays empty (validation reports it).
+ */
+export function withCopyright(attribution: string | undefined): string {
+  const a = (attribution || '').trim();
+  if (!a) return '';
+  if (/^&copy;/i.test(a)) return a;
+  return `&copy; ${a.replace(/^(©|\(c\)|&#169;|&#xa9;)\s*/i, '')}`;
+}
+
 /** The entry as it should appear in src/basemaps.tsx (two-space indent, trailing comma). */
 export function toCode(b: Basemap, id = makeId(b.name)): string {
   return [
@@ -50,7 +62,7 @@ export function toCode(b: Basemap, id = makeId(b.name)): string {
     ...(b.subdomains ? [`    subdomains: ${JSON.stringify(b.subdomains)},`] : []),
     `    minZoom: ${b.minZoom},`,
     `    maxZoom: ${b.maxZoom},`,
-    `    attribution: ${JSON.stringify(b.attribution || '')},`,
+    `    attribution: ${JSON.stringify(withCopyright(b.attribution))},`,
     ...(b.bounds ? [`    bounds: [${b.bounds.map((n) => +n.toFixed(4)).join(', ')}],`] : []),
     ...(b.sourceUrl ? [`    sourceUrl: ${JSON.stringify(b.sourceUrl)},`] : []),
     ...(b.tms ? [`    tms: true,`] : []),
@@ -62,7 +74,7 @@ export function toCode(b: Basemap, id = makeId(b.name)): string {
 
 /** The entry as a plain object, ready to be checked and written (custom flag and local id dropped). */
 export function toEntry(b: Basemap, id: string): Basemap {
-  const e: Basemap = { id, name: b.name, url: b.url, minZoom: b.minZoom, maxZoom: b.maxZoom, attribution: b.attribution || '' };
+  const e: Basemap = { id, name: b.name, url: b.url, minZoom: b.minZoom, maxZoom: b.maxZoom, attribution: withCopyright(b.attribution) };
   if (b.type === 'wms') {
     e.type = 'wms';
     e.wmsLayers = b.wmsLayers || '';

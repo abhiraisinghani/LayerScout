@@ -3,7 +3,7 @@ import L from 'leaflet';
 import { BASEMAPS, DEFAULT_BASEMAP_ID, CustomTag, type Basemap } from './basemaps';
 import { findDuplicate, urlProblem } from './validate';
 import { parseWmtsCapabilities, wmtsCapabilitiesUrl, type WmtsOption } from './wmts';
-import { formatDate, makeId, toCodeWithNote, today } from './basemapCode';
+import { formatDate, makeId, toCodeWithNote, today, withCopyright } from './basemapCode';
 import { APP_NAME, PREVIEW, REPO_URL } from './config';
 import { ExpandIcon, FolderIcon, InfoIcon, LinkIcon, Logo, PanelsIcon, PlusIcon } from './Logo';
 import { WMS_CRS, WMS_FORMATS, WMS_VERSIONS, capabilitiesUrl, previewFrame, tileUrl } from './tiles';
@@ -91,7 +91,7 @@ function formToLayer(f: FormState): Omit<Basemap, 'id'> {
     url,
     minZoom,
     maxZoom,
-    attribution: f.attribution.trim(),
+    attribution: withCopyright(f.attribution),
     sourceUrl: f.sourceUrl.trim() || undefined,
     bounds: parseBounds(f.bounds),
   };
@@ -1628,7 +1628,7 @@ export default function App() {
         </div>
         <section className="sec">
           <div className="rhead">
-            <h2>Base layer · Preview of {PREVIEW.label}</h2>
+            <h2>Base layer</h2>
             <button className="link" onClick={openGallery}>
               See all
             </button>
@@ -1779,8 +1779,9 @@ export default function App() {
                     onClick={(e) => {
                       // Anywhere on the card opens the layer; its own buttons and links keep their actions.
                       if ((e.target as HTMLElement).closest('button, a, input, label')) return;
-                      if (b.id === selected.id) extentRef.current(); // already selected: still go to its area
-                      else setSelectedId(b.id);
+                      if (b.id === selected.id) {
+                        if (b.bounds) extentRef.current(); // already selected and regional: still go to its area
+                      } else setSelectedId(b.id);
                       closeGallery();
                     }}
                   >
