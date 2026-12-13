@@ -36,6 +36,23 @@ export function withParams(base: string, params: Record<string, string>): string
   return base + (base.includes('?') ? '&' : '?') + q;
 }
 
+/** The GetMap parameters of a WMS layer, all but BBOX. */
+function wmsParams(b: Basemap): Record<string, string> {
+  const version = b.wmsVersion || '1.1.1';
+  return {
+    SERVICE: 'WMS',
+    REQUEST: 'GetMap',
+    VERSION: version,
+    LAYERS: b.wmsLayers || '',
+    STYLES: b.wmsStyles || '',
+    FORMAT: b.wmsFormat || 'image/png',
+    TRANSPARENT: b.wmsTransparent === false ? 'FALSE' : 'TRUE',
+    [version === '1.3.0' ? 'CRS' : 'SRS']: b.wmsCrs || 'EPSG:3857',
+    WIDTH: '256',
+    HEIGHT: '256',
+  };
+}
+
 /** A WMS GetMap request for one tile. */
 export function wmsTileUrl(b: Basemap, z: number, x: number, y: number): string {
   const version = b.wmsVersion || '1.1.1';
@@ -45,19 +62,22 @@ export function wmsTileUrl(b: Basemap, z: number, x: number, y: number): string 
     const [w, s, e, n] = tileDegrees(z, x, y);
     bbox = version === '1.3.0' ? [s, w, n, e] : [w, s, e, n]; // WMS 1.3.0 uses lat,lng axis order for EPSG:4326
   } else bbox = tileMercator(z, x, y);
-  return withParams(b.url, {
-    SERVICE: 'WMS',
-    REQUEST: 'GetMap',
-    VERSION: version,
-    LAYERS: b.wmsLayers || '',
-    STYLES: b.wmsStyles || '',
-    FORMAT: b.wmsFormat || 'image/png',
-    TRANSPARENT: b.wmsTransparent === false ? 'FALSE' : 'TRUE',
-    [version === '1.3.0' ? 'CRS' : 'SRS']: crs,
-    WIDTH: '256',
-    HEIGHT: '256',
-    BBOX: bbox.map((v) => +v.toFixed(8)).join(','),
-  });
+  return withParams(b.url, { ...wmsParams(b), BBOX: bbox.map((v) => +v.toFixed(8)).join(',') });
+}
+
+/**
+ * A tile link to paste into GIS apps and web maps.
+ *  - XYZ: the URL template, with {s} filled in with the first subdomain (most apps don't support {s}).
+ *  - WMS: a GetMap request; in EPSG:3857 its BBOX is the {bbox-epsg-3857} placeholder (QGIS, MapLibre, Mapbox).
+ */
+export function tileLink(b: Basemap): string {
+  if (b.type === 'wms') {
+    const u = withParams(b.url, wmsParams(b));
+    return (b.wmsCrs || 'EPSG:3857') === 'EPSG:3857' ? `${u}&BBOX={bbox-epsg-3857}` : u;
+  }
+  let u = b.url.replace(/\{s\}/g, (b.subdomains || 'a')[0]).replace(/\{r\}/g, '');
+  if (b.tms) u = u.replace(/\{y\}/g, '{-y}');
+  return u;
 }
 
 /** The image address of tile z/x/y for any layer. */

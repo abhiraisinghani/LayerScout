@@ -6,7 +6,7 @@
  * which opens a ready-filled GitHub issue proposing the layer.
  * Leave it empty to hide that button.
  */
-export const REPO_URL = '';
+export const REPO_URL = 'https://github.com/abhiraisinghani/LayerScout';
 
 /** The app's name, shown in the top bar, the About panel and the browser tab. */
 export const APP_NAME = 'LayerScout';

@@ -26,7 +26,7 @@ This tool puts these checks on one page, so you can switch layers and compare th
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ (logo) LayerScout  [ Search a place … ][Go]  All layers  + Add layer  About  Copy link  ⤢ │
+│ (logo) LayerScout  [ Search … ][Go]  All layers  + Add  About  GH  ⤢ │
 ├──────────────┬────────────────────────────────────────┬──────────────┤
 │ Zoom readout │                                        │ Base layer   │
 │ Probe        │                 Map                    │ ┌──────────┐ │
@@ -41,11 +41,11 @@ This tool puts these checks on one page, so you can switch layers and compare th
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Top bar:** logo, place search in the centre, **All layers**, **Add layer** (or the A key, opens the add-layer dialog), **About**, **Copy link**, and a button (or the P key) that hides both side panels for a full-width map.
-- **All layers page:** **All layers** in the top bar, **See all** above the layer list, or the L key opens a full-page grid of every layer, with larger previews. Search by name, provider, website, WMS layer name or contributor, and filter by **XYZ tiles**, **WMS**, **Shared** (in the project's list) or **Local** (only in your browser). Click anywhere on a card to open that layer on the map, or use its **Use on map** and **Compare** buttons. **Add a layer** in the page's header opens the same add-layer dialog without leaving the page. The page has its own address, `…/#layers`, so you can link to it directly, and the browser's Back button returns to the map.
+- **Top bar:** logo, place search in the centre, **All layers**, **Add layer** (or the A key, opens the add-layer dialog), **About**, a GitHub link, and a button (or the P key) that hides both side panels for a full-width map.
+- **All layers page:** **All layers** in the top bar, **See all** above the layer list, or the L key opens a full-page grid of every layer, with larger previews. Search by name, provider, website, WMS layer name or contributor, and filter by **XYZ tiles**, **WMS**, **Shared** (in the project's list) or **Local** (only in your browser). Click anywhere on a card to open that layer on the map, or use its **Use on map** button. To compare two layers, press **Compare** on one card, then **Compare with this** on a second: the first opens on the map with the second beside it. Each card links to the layer's website and has **Copy tile link** on the same line. **Add a layer** in the page's header opens the same add-layer dialog without leaving the page. The page has its own address, `…/#layers`, so you can link to it directly, and the browser's Back button returns to the map.
 - **About panel:** explains what the tool is for and how to use it, with a link to the GitHub project when `REPO_URL` is set. It opens by itself on someone's first visit, and any time from **About**.
 - **Left panel:** the tools, with the zoom readout kept in view while the panel scrolls.
-- **Right panel:** the base layers as picture cards. Each card shows a small map of India drawn with that layer's own tiles (four tiles at zoom 4), so you can compare styles at a glance. A regional layer that doesn't cover India, for example a city or a single state, is previewed around the centre of its own area instead, at a zoom that fits it, and marked **Layer area**. Each card also gives its zoom range, a **Source ↗** link to the layer's website, and who added it and when. To preview another region, change `PREVIEW` in `src/config.ts`.
+- **Right panel:** the base layers as picture cards. Each card shows a small map of India drawn with that layer's own tiles (four tiles at zoom 4), so you can compare styles at a glance. A regional layer that doesn't cover India, for example a city or a single state, is previewed around the centre of its own area instead, at a zoom that fits it, and marked **Layer area**. Each card also gives its zoom range, a **Copy tile link** button (the XYZ URL template, or for WMS a GetMap link with a `{bbox-epsg-3857}` placeholder, ready for QGIS or a web map), and who added it and when. To preview another region, change `PREVIEW` in `src/config.ts`.
 - **Zoom to extent:** the button under **+** and **−** on the map (or the E key) fits the map to the selected layer's coverage area, or shows the whole world for a worldwide layer. Picking a regional layer also zooms to its area by itself; picking a worldwide layer keeps the current view. A shared link always opens at the view it was copied from.
 - **Status bar:** live details on one line. Hover over or focus **Shortcuts** to see the keyboard shortcuts.
 - **On phones and tablets** (iPad included: any screen up to 1024 px wide, and touch screens up to 1366 px) the map fills the screen. A **Tools** tab on the left edge slides in the tools, and a **Layers** tab with the logo on the right edge slides in the base layer cards. Close a drawer by swiping it back towards its edge, tapping outside it, tapping the arrow, or pressing Esc. Picking a base layer closes the drawer by itself.
@@ -60,7 +60,7 @@ The logo is in `src/Logo.tsx`, with the same drawing in `public/favicon.svg` for
   - **"No data" tiles count as missing.** Some servers answer with a picture instead of an error: Esri, for example, sends a grey "Map data not yet available" image, and WMS servers send an empty, see-through tile where there's nothing to draw. The probe reads each tile and counts a fully see-through tile, or the same picture coming back at several zooms, as missing. For a WMS layer it keeps going past empty zooms, since some WMS layers only appear when zoomed in.
   - **Servers that block reading their tiles** (no CORS header, e.g. Bhuvan) can't be checked this way on the live site: there the probe only knows whether an image loaded. With `npm run dev`, the dev server fetches those tiles for the probe instead (`/__tile` in `vite.config.ts`), so the check works for them too. That fetcher only answers the local dev page and only fetches public `http(s)` addresses, never your computer or local network.
 - **Compare two layers:** switch **Compare** to **On** (or press C), pick a second layer, and drag the divider across the map. Switching it **Off** keeps your pick for next time. Only one of Compare and Overlay is on at a time: switching one on switches the other off. Picking a new base layer switches both off. Each side is labelled with the layer's name and maximum zoom.
-- **Shareable links:** the address bar always holds the current view, for example `#map=15/28.61390/77.20900&layer=opentopomap&compare=osm`. **Copy link** in the top bar copies it, and opening the link restores the same position, zoom and layers.
+- **Shareable links:** the address bar always holds the current view, for example `#map=15/28.61390/77.20900&layer=opentopomap&compare=osm`. Opening the link restores the same position, zoom and layers.
 - **Place search and go to coordinates:** type a place name (for example `Connaught Place, Delhi`) and choose from the results, or type `lat, lng` or `lat, lng, zoom` to jump straight there. Place search uses OpenStreetMap's free [Nominatim](https://nominatim.org/) service. Following its [usage policy](https://operations.osmfoundation.org/policies/nominatim/), it searches only when you press Go or Enter, never while you type, and sends at most one request per second. Coordinates never go to the service.
 - **5 built-in basemaps, all openly available.** Each uses open OpenStreetMap data, is served free by a community or non-profit tile server, and needs no API key or account:
 
@@ -104,7 +104,7 @@ The logo is in `src/Logo.tsx`, with the same drawing in `public/favicon.svg` for
 4. Move to the area you care about (pan, or use the search box at the top for a place name or coordinates) and click **Probe max zoom here** to find the real maximum zoom at that spot.
 5. To compare two layers, switch **Compare** to **On**, choose the second layer and drag the divider.
 6. Turn on **Tile grid** to see tile boundaries and their `z/x/y` indexes.
-7. Use **Copy link** in the top bar to send someone exactly what you're looking at.
+7. Copy the URL from the address bar to send someone exactly what you're looking at.
 8. To test another provider, click **Add layer** in the top bar (or press A) and choose **XYZ tiles**, **WMS** or **WMTS** (see [WMTS layers](#wmts-layers)):
    - **Your name or GitHub username:** optional. It's shown as "added by …" under the layer and goes with it when the layer is saved, suggested or copied. The app remembers it for your next layer.
    - **Added on:** filled in automatically with today's date when you add the layer, and shown as "added … on 11 Dec 2026".
@@ -114,7 +114,7 @@ The logo is in `src/Logo.tsx`, with the same drawing in `public/favicon.svg` for
    - **WMS service address** (WMS): the address without any request, for example `https://bhuvan-vec2.nrsc.gov.in/bhuvan/wms`. Then click **Load layers** and tick one or more layers, or type the layer name if you know it (for example `india3`). Many servers, including some government ones, don't allow their layer list to be read from a web page. In that case the app says so, and you type the name instead, from the provider's documentation or from QGIS.
    - **Format, Version, Projection, Styles, Transparent** (WMS): the defaults (`image/png`, `1.1.1`, `EPSG:3857`, transparent) suit most servers. Try `EPSG:4326` if the server doesn't offer Web Mercator.
    - **Coverage area:** optional, as `west, south, east, north` in degrees. Leave it empty for worldwide layers. Fill it in for regional layers so their preview shows the right place. **Use map view** copies the area on screen. For WMS layers it's filled in automatically from the server's layer list when every ticked layer lists its area.
-   - **Source website:** optional. The page the layer comes from (its documentation or terms), shown as **Source ↗** on the layer's card and saved with it as `sourceUrl`.
+   - **Source website:** optional. The page the layer comes from (its documentation or terms), linked from the layer's card on the All layers page and saved with it as `sourceUrl`.
    - **Attribution:** optional for quick testing, but needed to save or suggest the layer.
    - Some providers need an API key in the URL, for example `...?api_key=YOUR_KEY`. Keys you enter are stored only in your own browser.
 
@@ -348,7 +348,7 @@ The map data is open (OpenStreetMap, under the ODbL), but the tile servers are r
 - OpenStreetMap France (HOT, OSM France, CyclOSM): [https://www.openstreetmap.fr/](https://www.openstreetmap.fr/)
 - OpenTopoMap: [https://opentopomap.org/about](https://opentopomap.org/about)
 
-This applies to every layer, including WMS services and layers added by users: **to use a layer, refer to its original source for its terms and conditions.** Where a layer has a source website, its card links to it as **Source ↗**.
+This applies to every layer, including WMS services and layers added by users: **to use a layer, refer to its original source for its terms and conditions.** Where a layer has a source website, its card on the All layers page links to it.
 
 Keep the attribution each provider requires. The tool shows it in the corner of the map.
 

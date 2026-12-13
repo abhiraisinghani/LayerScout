@@ -5,8 +5,8 @@ import { findDuplicate, urlProblem } from './validate';
 import { parseWmtsCapabilities, wmtsCapabilitiesUrl, type WmtsOption } from './wmts';
 import { formatDate, makeId, toCodeWithNote, today, withCopyright } from './basemapCode';
 import { APP_NAME, PREVIEW, REPO_URL } from './config';
-import { ExpandIcon, FolderIcon, InfoIcon, LinkIcon, Logo, PanelsIcon, PlusIcon } from './Logo';
-import { WMS_CRS, WMS_FORMATS, WMS_VERSIONS, capabilitiesUrl, previewFrame, tileUrl } from './tiles';
+import { ExpandIcon, FolderIcon, GitHubIcon, InfoIcon, Logo, PanelsIcon, PlusIcon } from './Logo';
+import { WMS_CRS, WMS_FORMATS, WMS_VERSIONS, capabilitiesUrl, previewFrame, tileLink, tileUrl } from './tiles';
 
 const IS_DEV = import.meta.env.DEV;
 
@@ -406,6 +406,8 @@ export default function App() {
     if (id) setCompareId('');
   };
   const setCompareOn = (on: boolean) => showCompare(on ? comparePick : '');
+  // Set just before the base layer changes, to open Compare with this layer instead of switching it off.
+  const pendingCompareRef = useRef('');
   const setOverlayOn = (on: boolean) => showOverlay(on ? overlayPick : '');
   const [opacity, setOpacity] = useState(0.7);
   const overlayLayerRef = useRef<L.TileLayer | null>(null);
@@ -431,6 +433,20 @@ export default function App() {
   const [gq, setGq] = useState('');
   const [gKind, setGKind] = useState<'all' | 'xyz' | 'wms' | 'shared' | 'local'>('all');
   const mapHashRef = useRef('');
+  /* Compare from the gallery: pick one layer, then a second; the first goes on the map, the second beside it. */
+  const [pairA, setPairA] = useState('');
+  useEffect(() => {
+    if (!gallery) setPairA('');
+  }, [gallery]);
+  const comparePair = (a: string, b: string) => {
+    setCompareLast(b);
+    if (a === selected.id) showCompare(b);
+    else {
+      pendingCompareRef.current = b;
+      setSelectedId(a);
+    }
+    closeGallery();
+  };
   const openGallery = () => {
     if (window.location.hash !== '#layers') history.pushState(null, '', '#layers');
     setGallery(true);
@@ -495,9 +511,9 @@ export default function App() {
   };
   const [goto, setGoto] = useState('');
 
-  const notify = (msg: string) => {
+  const notify = (msg: string, ms = 2200) => {
     setToast(msg);
-    window.setTimeout(() => setToast((t) => (t === msg ? '' : t)), 2200);
+    window.setTimeout(() => setToast((t) => (t === msg ? '' : t)), ms);
   };
   const copy = async (text: string, msg: string) => {
     try {
@@ -573,9 +589,15 @@ export default function App() {
       extentSkip.current = false;
       return;
     }
-    // A new base layer starts on its own: Compare and Overlay switch off (their picks are kept).
-    setCompareId('');
-    setOverlayId('');
+    // A new base layer starts on its own: Compare and Overlay switch off (their picks are kept),
+    // unless the gallery asked to compare it with a second layer.
+    const pending = pendingCompareRef.current;
+    pendingCompareRef.current = '';
+    if (pending) showCompare(pending);
+    else {
+      setCompareId('');
+      setOverlayId('');
+    }
     if (selected.bounds) extentRef.current();
   }, [selected.id]);
 
@@ -630,6 +652,33 @@ export default function App() {
       if (map.hasLayer(layer)) map.removeLayer(layer);
     };
   }, [compare]);
+
+  /* Starting a comparison goes to the area both layers cover: a regional layer against a worldwide one
+     zooms to the regional one, two regional layers zoom to where they overlap. Not on first load,
+     so a shared link opens exactly where it points; and not when the view is already inside that area. */
+  const compareSkip = useRef(!!initial.compare);
+  useEffect(() => {
+    if (compareSkip.current) {
+      compareSkip.current = false;
+      return;
+    }
+    const map = mapRef.current;
+    if (!map || !compare) return;
+    const a = selected.bounds;
+    const c = compare.bounds;
+    if (!a && !c) return;
+    let area: [number, number, number, number];
+    if (a && c) {
+      area = [Math.max(a[0], c[0]), Math.max(a[1], c[1]), Math.min(a[2], c[2]), Math.min(a[3], c[3])];
+      if (area[0] >= area[2] || area[1] >= area[3]) {
+        notify(`${selected.name} and ${compare.name} don’t overlap: there’s no area where both have tiles.`, 5000);
+        return;
+      }
+    } else area = (a || c)!;
+    const target = L.latLngBounds([area[1], area[0]], [area[3], area[2]]);
+    if (target.contains(map.getBounds())) return;
+    map.fitBounds(target, { maxZoom: Math.min(selected.maxZoom, compare.maxZoom), padding: [12, 12] });
+  }, [compare?.id]);
 
   /* Overlay layer on top of the base (and compare) layers, e.g. a see-through WMS layer */
   useEffect(() => {
@@ -1425,9 +1474,11 @@ export default function App() {
           <button className="btn ghost" onClick={() => setAboutOpen(true)} title="What this is and how to use it" aria-label="About">
             <InfoIcon /><span className="bl">About</span>
           </button>
-          <button className="btn ghost" onClick={() => copy(window.location.href, 'Link to this view copied')} title="Copy a link to this exact view" aria-label="Copy link">
-            <LinkIcon /><span className="bl">Copy link</span>
-          </button>
+          {REPO_URL && (
+            <a className="icon" href={REPO_URL} target="_blank" rel="noreferrer" title="View the project on GitHub" aria-label="GitHub repository">
+              <GitHubIcon />
+            </a>
+          )}
           <button className="icon" onClick={() => setPanelOpen((v) => !v)} title={panelOpen ? 'Hide side panels (P)' : 'Show side panels (P)'} aria-label="Toggle side panels">
             {panelOpen ? <ExpandIcon /> : <PanelsIcon />}
           </button>
@@ -1621,7 +1672,7 @@ export default function App() {
       <aside className="right" aria-label="Base layers" aria-hidden={!panelOpen} onTouchStart={onDrawerTouchStart} onTouchEnd={onDrawerTouchEnd('right')}>
         <div className="drawerhead">
           <button className="icon" aria-label="Close base layers" onClick={() => setDrawer('')}>›</button>
-          <b>Base layer · {PREVIEW.label}</b>
+          <b>Base layer</b>
           <button className="link" onClick={() => { setDrawer(''); openGallery(); }}>
             See all
           </button>
@@ -1654,11 +1705,9 @@ export default function App() {
                     {b.type === 'wms' && <span className="tag wms">WMS</span>}
                     {b.custom && <CustomTag />}
                   </span>
-                  {b.sourceUrl && (
-                    <a href={b.sourceUrl} target="_blank" rel="noreferrer" title={b.sourceUrl}>
-                      Source ↗
-                    </a>
-                  )}
+                  <button className="link" onClick={() => copy(tileLink(b), 'Tile link copied')} title={tileLink(b)}>
+                    Copy tile link
+                  </button>
                 </div>
                 {(b.addedBy || b.addedOn) && (
                   <div className="by">
@@ -1722,6 +1771,11 @@ export default function App() {
                 <PlusIcon />
                 <span>Add a layer</span>
               </button>
+              {REPO_URL && (
+                <a className="icon" href={REPO_URL} target="_blank" rel="noreferrer" title="View the project on GitHub" aria-label="GitHub repository">
+                  <GitHubIcon />
+                </a>
+              )}
               <button className="btn pri" onClick={closeGallery}>
                 ← Back to map
               </button>
@@ -1756,6 +1810,16 @@ export default function App() {
                 ))}
               </div>
             </div>
+            {pairA && (
+              <p className="pairbar" role="status">
+                <span>
+                  Comparing <b>{byId(pairA)?.name}</b>: pick a second layer to show beside it.
+                </span>
+                <button className="link" onClick={() => setPairA('')}>
+                  Cancel
+                </button>
+              </p>
+            )}
             {galleryList.length === 0 ? (
               <p className="empty">
                 No layers match{gq ? ` “${gq}”` : ''}.{' '}
@@ -1803,7 +1867,7 @@ export default function App() {
                           </>
                         )}
                       </p>
-                      <p className="gmeta">
+                      <p className="gmeta glinks">
                         {b.sourceUrl ? (
                           <a href={b.sourceUrl} target="_blank" rel="noreferrer">
                             {host(b.sourceUrl) || 'Source'} ↗
@@ -1811,14 +1875,16 @@ export default function App() {
                         ) : (
                           <span>Tiles from {host(b.url) || 'unknown host'}</span>
                         )}
-                        {(b.addedBy || b.addedOn) && (
-                          <span className="byline">
-                            {' '}
-                            · added{b.addedBy ? ` by ${b.addedBy}` : ''}
-                            {b.addedOn ? ` on ${formatDate(b.addedOn)}` : ''}
-                          </span>
-                        )}
+                        <button className="link" onClick={() => copy(tileLink(b), 'Tile link copied')} title={tileLink(b)}>
+                          Copy tile link
+                        </button>
                       </p>
+                      {(b.addedBy || b.addedOn) && (
+                        <p className="gmeta byline">
+                          added{b.addedBy ? ` by ${b.addedBy}` : ''}
+                          {b.addedOn ? ` on ${formatDate(b.addedOn)}` : ''}
+                        </p>
+                      )}
                       <div className="gacts">
                         <button
                           className="btn pri"
@@ -1831,15 +1897,20 @@ export default function App() {
                           {b.id === selected.id ? 'Currently on map' : 'Use on map'}
                         </button>
                         <button
-                          className="btn"
+                          className={pairA === b.id ? 'btn on' : 'btn'}
+                          aria-pressed={pairA === b.id}
                           onClick={() => {
-                            setCompareLast(b.id);
-                            showCompare(b.id);
-                            closeGallery();
+                            if (!pairA) setPairA(b.id);
+                            else if (pairA === b.id) setPairA('');
+                            else comparePair(pairA, b.id);
                           }}
-                          disabled={b.id === selected.id}
+                          title={
+                            !pairA ? 'Pick this layer, then a second one to compare it with'
+                              : pairA === b.id ? 'Picked: choose a second layer, or click again to cancel'
+                              : `Compare ${byId(pairA)?.name ?? ''} with ${b.name}`
+                          }
                         >
-                          Compare
+                          {!pairA ? 'Compare' : pairA === b.id ? '✓ Picked' : 'Compare with this'}
                         </button>
                       </div>
                       {b.custom && <div className="acts gown">{layerActions(b)}</div>}
@@ -1884,7 +1955,7 @@ export default function App() {
               <li><b>Probe max zoom here</b> tests the tile under the map centre at every zoom and shows where it really stops.</li>
               <li><b>Compare</b> puts a second layer beside the first with a divider you can drag; <b>Overlay</b> draws one on top, with opacity.</li>
               <li><b>Add layer</b> (top bar, or press A) for any XYZ, WMS or WMTS service, with its source website and your name.</li>
-              <li><b>Copy link</b> shares exactly what you’re looking at. Hover over <b>Shortcuts</b> in the status bar for keyboard keys.</li>
+              <li>The address bar always holds the current view, so you can share the URL to show exactly what you’re looking at. Hover over <b>Shortcuts</b> in the status bar for keyboard keys.</li>
             </ol>
             <h3>Sharing layers</h3>
             <p>
